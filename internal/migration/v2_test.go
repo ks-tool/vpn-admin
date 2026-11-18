@@ -97,8 +97,8 @@ func TestV2MigratesCompleteInventoryWithoutLegacyBuckets(t *testing.T) {
 	if peerResource == nil {
 		t.Fatal("user peer resource was not migrated")
 	}
-	if peerResource.Name != "laptop" {
-		t.Fatalf("peer name changed during migration: %q", peerResource.Name)
+	if !strings.Contains(peerResource.Name, "laptop") {
+		t.Fatalf("peer resource name lost the original name: %q", peerResource.Name)
 	}
 	var peerSpec map[string]any
 	if err := json.Unmarshal(peerResource.Spec, &peerSpec); err != nil {
@@ -571,4 +571,76 @@ func TestV2MigratesTunnelPeerWithStableResourceNameAndPSK(t *testing.T) {
 		return
 	}
 	t.Fatal("tunnel peer resource was not migrated")
+}
+
+func TestV2MigratesSameNamedUserPeersWithUniqueResourceNames(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "v1.db")
+	destination := filepath.Join(root, "v2.db")
+	data := createFixture(t, source, false)
+	bob := uuid.New()
+	bobPeerKey := mustKey(t)
+	raw, err := bolt.Open(source, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Update(func(tx *bolt.Tx) error {
+		var iface map[string]any
+		if err := json.Unmarshal(tx.Bucket([]byte("interfaces")).Get(binaryID(data.ifaceA)), &iface); err != nil {
+			return err
+		}
+		iface["peers"] = append(iface["peers"].([]any), map[string]any{"key": keyString(bobPeerKey.PublicKey()), "ips": []string{"10.0.0.9/32"}})
+		encoded, err := json.Marshal(iface)
+		if err != nil {
+			return err
+		}
+		if err := tx.Bucket([]byte("interfaces")).Put(binaryID(data.ifaceA), encoded); err != nil {
+			return err
+		}
+		user, err := json.Marshal(map[string]any{"id": bob, "name": "bob", "peers": []map[string]any{{"name": "laptop", "pk": bobPeerKey.String(), "interface": data.ifaceA}}})
+		if err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("users")).Put(binaryID(bob), user)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := migration.V2(source, destination, false); err != nil {
+		t.Fatalf("migration.V2: %v", err)
+	}
+	db, err := boltdb.Open(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	resources, err := db.Resources(data.serverA).List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make(map[string]string)
+	for _, resource := range resources {
+		if resource.Kind != "Peer" {
+			continue
+		}
+		var spec map[string]any
+		if err := json.Unmarshal(resource.Spec, &spec); err != nil {
+			t.Fatal(err)
+		}
+		if spec["userRef"] == nil {
+			continue
+		}
+		if spec["name"] != "laptop" {
+			t.Fatalf("display name in spec changed: %+v", spec)
+		}
+		if other, clash := names[resource.Name]; clash {
+			t.Fatalf("resource name collision: %q is used for public keys %s and %s", resource.Name, other, spec["publicKey"])
+		}
+		names[resource.Name] = spec["publicKey"].(string)
+	}
+	if len(names) != 2 {
+		t.Fatalf("expected 2 user peer resources, got %d: %v", len(names), names)
+	}
 }

@@ -398,7 +398,6 @@ func migrateUserPeer(user v1User, peer v1Peer, iface v1Interface, server models.
 		values["dns"] = peer.DNS
 	}
 	resource, secret, err := newPeerResource(id, server, values, peer.PrivateKey.String(), configured.PresharedKey)
-	resource.Name = peer.Name
 	return resource, secret, err
 }
 
