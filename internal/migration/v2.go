@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -518,10 +519,7 @@ func migrateLinks(target *bolt.Tx, data inventory) error {
 	pairs := make(map[string]bool)
 	for tunnelID, members := range tunnels {
 		sort.SliceStable(members, func(i, j int) bool {
-			if (members[i].Table == 0) != (members[j].Table == 0) {
-				return members[i].Table != 0
-			}
-			return members[i].ID.String() < members[j].ID.String()
+			return tunnelEntryFirst(members[i], members[j])
 		})
 		for index := 0; index+1 < len(members); index++ {
 			id := models.NewDeterministicUUID(tunnelID.String() + ":" + strconv.Itoa(index))
@@ -547,6 +545,33 @@ func migrateLinks(target *bolt.Tx, data inventory) error {
 		}
 	}
 	return nil
+}
+
+// tunnelEntryFirst orders left before right when left is the tunnel's entry.
+// awg-admin v1 routed an entry through a policy table and left its exit on the
+// main one. Where that does not tell the two apart, the entry is the side that
+// hands its whole uplink to the other; where neither does, the order is by id.
+func tunnelEntryFirst(left, right v1Interface) bool {
+	if (left.Table == 0) != (right.Table == 0) {
+		return left.Table != 0
+	}
+	leftEntry, rightEntry := routesWholeUplink(left, right), routesWholeUplink(right, left)
+	if leftEntry != rightEntry {
+		return leftEntry
+	}
+	return left.ID.String() < right.ID.String()
+}
+
+// routesWholeUplink reports whether from carries a peer to to's interface key
+// allowed to route everything, which is how a tunnel's entry reaches its exit.
+func routesWholeUplink(from, to v1Interface) bool {
+	key := keyString(to.PrivateKey.PublicKey())
+	for _, peer := range from.Peers {
+		if peer.Key.String() == key && slices.Contains(peer.AllowedIPs, "0.0.0.0/0") {
+			return true
+		}
+	}
+	return false
 }
 
 func migrateLink(id uuid.UUID, source, target v1Interface, servers map[uuid.UUID]models.Server, spec json.RawMessage) models.Link {

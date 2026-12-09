@@ -17,6 +17,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -224,7 +225,7 @@ func (s *Service) listProviderResources(serverID, provider string, adopt bool) (
 			result = append(result, *recreated)
 			continue
 		}
-		if managed && reflect.DeepEqual(localItem.Spec, item.Spec) {
+		if managed && sameProviderSpec(localItem.Spec, item.Spec) {
 			secretItem := localItem
 			secretItem.Generation = item.Generation
 			secretItem.Status.ObservedGeneration = item.Status.ObservedGeneration
@@ -317,6 +318,20 @@ func (s *Service) listProviderResources(serverID, provider string, adopt bool) (
 	return result, nil
 }
 
+// sameProviderSpec compares two specs as JSON rather than as bytes. The agent
+// re-encodes a spec it changed itself, a peer's published public key for one,
+// and that must not read as a change the admin has to push back.
+func sameProviderSpec(local, remote json.RawMessage) bool {
+	if bytes.Equal(local, remote) {
+		return true
+	}
+	var localDocument, remoteDocument any
+	if json.Unmarshal(local, &localDocument) != nil || json.Unmarshal(remote, &remoteDocument) != nil {
+		return false
+	}
+	return reflect.DeepEqual(localDocument, remoteDocument)
+}
+
 func (s *Service) completeServerMigration(server *models.Server) error {
 	unlock := s.lockResourceSync(server.ID.String())
 	defer unlock()
@@ -360,9 +375,15 @@ func (s *Service) completeServerMigrationLocked(server *models.Server) error {
 	return nil
 }
 
+// resourceReadyTimeout bounds the wait for one resource to reconcile. A
+// variable so tests can keep it short.
+var resourceReadyTimeout = pushTimeout
+
 func (s *Service) waitProviderResourcesReady(serverID, provider string, resources []models.Resource) error {
-	deadline := time.Now().Add(pushTimeout)
 	for _, resource := range resources {
+		// Every resource gets its own budget: a slow interface must not spend
+		// the time the peers after it need.
+		deadline := time.Now().Add(resourceReadyTimeout)
 		for {
 			var status *models.ResourceStatus
 			if err := s.withAgent(serverID, func(ctx context.Context, client *agentclient.Client) error {

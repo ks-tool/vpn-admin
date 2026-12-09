@@ -186,7 +186,10 @@ func (s *Service) DeleteProviderLink(id string) error {
 		_ = s.failLink(link, err)
 		return err
 	}
-	return s.store.Links().Delete(id)
+	if err := s.store.Links().Delete(id); err != nil {
+		return err
+	}
+	return s.deleteMigratedTunnelPeers(link)
 }
 
 func (s *Service) coordinateLink(link *models.Link, source, target resolvedEndpoint) error {

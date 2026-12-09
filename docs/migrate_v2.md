@@ -90,10 +90,10 @@ If `~/.vpn-admin/db` already exists, back it up before intentionally replacing i
 - Legacy interfaces become `awg.ks-tool.dev/v1` resources with `Kind=Interface`; interface UUIDs are preserved.
 - User peers and peers without a user become `Kind=Peer` resources; user peers retain `interfaceRef` and `userRef`.
 - A user peer whose public key is absent from its v1 interface is skipped with a `WARNING`; no replacement address is allocated. After migration, the command lists the required actions: restore the original peer in v1 or delete the orphaned user peer, then rerun the migration.
-- Legacy tunnels and topology connections become `Link` records.
+- Legacy tunnels and topology connections become `Link` records. A tunnel keeps its direction (entry → exit), and each end keeps its peer to the other end as a `tunnel-<interface id>` Peer resource that carries the tunnel's preshared key.
 - New `resources`, `links`, `providers`, `secrets` and `meta` buckets are created. The legacy `interfaces` bucket and embedded server/user peer lists are not copied.
 - `meta.schemaVersion` is set to `2`.
-- Private keys and lifecycle hooks are not placed in resource `spec` documents. Pending secrets are stored separately in `secrets` and removed only after the provider accepts them through `importSecret`.
+- Private keys and lifecycle hooks are not placed in resource `spec` documents. They are stored separately in `secrets` and handed to the provider through `importSecret`. The admin database keeps them: it sends them again whenever a provider reports a resource's secret as pending, and removes them only together with the resource.
 
 ### Start vpn-admin v2
 
@@ -105,6 +105,8 @@ All migrated servers and their interfaces are visible in the topology, but every
 
 ### Complete agent migration
 
+**Installing the v2 agent takes the server's VPN down for a while.** The agent pack stops and removes the v1 agent, and the v1 agent takes the server's WireGuard interfaces down with it. The interfaces are brought back in step 3, when the migrated resources are adopted. Run the three steps for a server one after another, and do the cutover in a maintenance window.
+
 For each server:
 
 1. Install or upgrade to the v2 agent through pack.
@@ -113,7 +115,16 @@ For each server:
 
 During this check, vpn-admin reads the agent manifest and submits the migrated resources through the AWG provider. Only after successful adoption does it clear the server's unmanaged flag. A subsequent successful agent health check reports the server as **OK** (green).
 
-If the agent is unavailable, is still running v1, or does not expose the AWG provider, the server remains **Unmanaged**. Database migration itself does not connect to agents, run reconciliation or change running VPN services.
+If the agent is unavailable, is still running v1, or does not expose the AWG provider, the server remains **Unmanaged**. The `awg-migrate v2` step itself does not connect to agents, run reconciliation or change running VPN services; only installing the v2 agent does.
+
+Adoption can also fail with the agent up and answering, for example because the other end of a tunnel is not on v2 yet. A tunnel is switched only when both of its servers run the v2 agent and the AWG provider, because applying its link commits both ends. The server then stays **Unmanaged** as well, the reason is written to the vpn-admin log as `adoption of migrated resources failed`, and the next agent-status check repeats the attempt.
+
+### Migrated tunnels
+
+- A tunnel keeps its direction (entry → exit), its addresses and both interface keys, and its peers keep the preshared key they had in v1.
+- Each end keeps its peer to the other end as a `tunnel-<interface id>` Peer resource. The link between the two interfaces owns these peers: delete the link to remove the tunnel, and the two Peer resources go with it.
+- The link replaces the routing table number, the firewall mark and the hooks that v1 generated for the tunnel with its own. Lifecycle hooks added to the interface by hand are kept.
+- Client traffic still leaves through the exit. The entry now also masquerades what it forwards to the exit, so the exit sees that traffic as coming from the entry's tunnel address, not from each client.
 
 ### Roll back to v1
 
@@ -217,10 +228,10 @@ awg-migrate v2 --db ~/.awg-admin --out ~/.vpn-admin/db --force
 - Прежние интерфейсы становятся ресурсами `awg.ks-tool.dev/v1` с `Kind=Interface`; UUID интерфейсов сохраняются.
 - Согласованные пиры становятся ресурсами `Kind=Peer`; у пользовательских пиров сохраняются `interfaceRef` и `userRef`.
 - Если публичный ключ пользовательского peer-а отсутствует в его интерфейсе v1, такой peer пропускается с `WARNING`; новый адрес не выделяется. После миграции команда выводит необходимые действия: восстановить исходный peer в v1 или удалить осиротевший peer пользователя, затем повторить миграцию.
-- Прежние туннели и связи топологии становятся записями `Link`.
+- Прежние туннели и связи топологии становятся записями `Link`. Направление туннеля сохраняется (вход → выход), а peer к другому концу на каждой стороне — ресурсом `Peer` с именем `tunnel-<id интерфейса>`, в котором хранится preshared-key туннеля.
 - Создаются buckets `resources`, `links`, `providers`, `secrets` и `meta`. Bucket `interfaces` и встроенные списки пиров в серверах/пользователях не копируются.
 - В `meta.schemaVersion` записывается значение `2`.
-- Приватные ключи и lifecycle-хуки не помещаются в `spec`. Ожидающие переноса секреты хранятся отдельно в `secrets` и удаляются только после успешного `importSecret` провайдером.
+- Приватные ключи и lifecycle-хуки не помещаются в `spec`. Они хранятся отдельно в `secrets` и передаются провайдеру через `importSecret`. БД админа сохраняет их: они отправляются повторно, как только провайдер сообщает, что секрет ресурса ожидается, и удаляются только вместе с ресурсом.
 
 ### Запуск vpn-admin v2
 
@@ -232,6 +243,8 @@ awg-migrate v2 --db ~/.awg-admin --out ~/.vpn-admin/db --force
 
 ### Завершение миграции агентов
 
+**Установка агента v2 на время отключает VPN на сервере.** Pack агента останавливает и удаляет агента v1, а тот при остановке снимает WireGuard-интерфейсы сервера. Интерфейсы вернутся на шаге 3, когда перенесённые ресурсы будут приняты. Выполняйте три шага для сервера подряд и проводите переход в технологическое окно.
+
 Для каждого сервера:
 
 1. Установите или обновите агента до v2 через pack.
@@ -240,7 +253,16 @@ awg-migrate v2 --db ~/.awg-admin --out ~/.vpn-admin/db --force
 
 Во время проверки vpn-admin читает manifest агента и передаёт перенесённые ресурсы AWG-провайдеру. Только после успешного принятия ресурсов признак unmanaged снимается. После следующей успешной проверки работоспособности сервер получает статус **OK** (зелёный).
 
-Если агент недоступен, всё ещё работает на v1 или не предоставляет AWG-провайдер, сервер остаётся в статусе **Не управляется**. Сама миграция БД не подключается к агентам, не запускает reconcile и не изменяет работающие VPN-сервисы.
+Если агент недоступен, всё ещё работает на v1 или не предоставляет AWG-провайдер, сервер остаётся в статусе **Не управляется**. Сам шаг `awg-migrate v2` не подключается к агентам, не запускает reconcile и не изменяет работающие VPN-сервисы; меняет их только установка агента v2.
+
+Принятие ресурсов может не удаться и при доступном агенте — например, если второй конец туннеля ещё не переведён на v2. Туннель переключается только когда оба его сервера работают на агенте v2 с AWG-провайдером: применение его линка фиксируется на обоих концах. Сервер при этом тоже остаётся со статусом **Не управляется**, причина пишется в журнал vpn-admin (`adoption of migrated resources failed`), а следующая проверка статуса агента повторяет попытку.
+
+### Перенесённые туннели
+
+- Туннель сохраняет направление (вход → выход), адреса и оба ключа интерфейсов; пиры сохраняют preshared-key, который был в v1.
+- На каждом конце peer к другому концу сохраняется как ресурс `Peer` с именем `tunnel-<id интерфейса>`. Этими пирами владеет линк между двумя интерфейсами: чтобы удалить туннель, удалите линк — оба ресурса `Peer` уйдут вместе с ним.
+- Линк заменяет номер таблицы маршрутизации, метку firewall и хуки, которые v1 сгенерировал для туннеля, своими. Хуки lifecycle, добавленные в интерфейс вручную, сохраняются.
+- Трафик клиентов по-прежнему выходит через сервер выхода. Вход дополнительно маскирует трафик, который пересылает выходу, поэтому выход видит его как идущий с туннельного адреса входа, а не от каждого клиента.
 
 ### Откат к v1
 

@@ -101,7 +101,9 @@ func (s *Service) ServerAgentStatus(id string) (models.AgentStatus, error) {
 			return models.AgentStatusUnmanaged, nil
 		}
 		if err := s.completeServerMigration(srv); err != nil {
-			log.Error().Err(err).Str("server_id", id).Str("server_name", srv.Name).Msg("server is waiting for v2 agent and AWG provider")
+			// The agent answered, so this is not a server still waiting for it:
+			// adoption itself failed and is retried on the next status check.
+			log.Error().Err(err).Str("server_id", id).Str("server_name", srv.Name).Msg("adoption of migrated resources failed; the server stays unmanaged until it succeeds")
 			return models.AgentStatusUnmanaged, nil
 		}
 	}

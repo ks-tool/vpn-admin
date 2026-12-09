@@ -254,6 +254,100 @@ func keyString(key awgmodels.Key) string {
 	return key.String()
 }
 
+// A tunnel is only a tunnel in the right direction: its entry routes client
+// traffic into its exit, not the other way round.
+func TestV2MigratesTunnelFromEntryToExit(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		entryTable int
+		exitTable  int
+	}{
+		{name: "entry routed through a table", entryTable: 52001, exitTable: 0},
+		{name: "both routed through a table", entryTable: 52001, exitTable: 100},
+		{name: "neither routed through a table", entryTable: 0, exitTable: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			source := filepath.Join(root, "v1.db")
+			destination := filepath.Join(root, "v2.db")
+			entry, exit := createTunnelFixture(t, source, test.entryTable, test.exitTable)
+			if err := migration.V2(source, destination, false); err != nil {
+				t.Fatalf("migration.V2: %v", err)
+			}
+			db, err := boltdb.Open(destination)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			links, err := db.Links().List()
+			if err != nil || len(links) != 1 {
+				t.Fatalf("tunnel was not migrated: %+v, %v", links, err)
+			}
+			if links[0].Source.ResourceID != entry.String() || links[0].Target.ResourceID != exit.String() {
+				t.Fatalf("tunnel points from exit to entry: source=%s target=%s", links[0].Source.ResourceID, links[0].Target.ResourceID)
+			}
+		})
+	}
+}
+
+// createTunnelFixture writes a v1 database with one two-member tunnel, built
+// the way awg-admin v1 built them, and returns the entry and exit interface
+// ids. The entry's id sorts after the exit's, so an order picked by id is the
+// wrong one.
+func createTunnelFixture(t *testing.T, path string, entryTable, exitTable int) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	entry, exit := uuid.New(), uuid.New()
+	for entry.String() < exit.String() {
+		entry, exit = uuid.New(), uuid.New()
+	}
+	entryServer, exitServer := uuid.New(), uuid.New()
+	entryKey, exitKey := mustKey(t), mustKey(t)
+	psk := keyString(mustKey(t))
+	raw, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Update(func(tx *bolt.Tx) error {
+		for _, name := range []string{"servers", "interfaces", "users", "auth", "topology"} {
+			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
+				return err
+			}
+		}
+		put := func(bucket string, key []byte, value any) error {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			return tx.Bucket([]byte(bucket)).Put(key, encoded)
+		}
+		if err := put("servers", binaryID(entryServer), map[string]any{"id": entryServer, "name": "entry", "ssh": map[string]any{"host": "192.0.2.1"}, "interfaces": []uuid.UUID{entry}}); err != nil {
+			return err
+		}
+		if err := put("servers", binaryID(exitServer), map[string]any{"id": exitServer, "name": "exit", "ssh": map[string]any{"host": "192.0.2.2"}, "interfaces": []uuid.UUID{exit}}); err != nil {
+			return err
+		}
+		if err := put("interfaces", binaryID(entry), map[string]any{
+			"id": entry, "iface": "awg0", "addr": "10.0.0.1/24", "listen": 51820, "table": entryTable, "pk": keyString(entryKey), "tunnel": tunnelFixtureID,
+			"peers": []map[string]any{{"key": keyString(exitKey.PublicKey()), "psk": psk, "ips": []string{"0.0.0.0/0"}}},
+		}); err != nil {
+			return err
+		}
+		return put("interfaces", binaryID(exit), map[string]any{
+			"id": exit, "iface": "awg0", "addr": "10.0.0.2/24", "listen": 51820, "table": exitTable, "pk": keyString(exitKey), "tunnel": tunnelFixtureID,
+			"peers": []map[string]any{{"key": keyString(entryKey.PublicKey()), "psk": psk, "ips": []string{"10.0.0.0/24"}, "endpoint": "192.0.2.1:51820", "keepalive": 10_000_000_000}},
+		})
+	}); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return entry, exit
+}
+
+var tunnelFixtureID = uuid.New()
+
 func TestV2PreservesEmbeddedPeerAndInterfaceSecrets(t *testing.T) {
 	root := t.TempDir()
 	source := filepath.Join(root, "v1.db")

@@ -63,6 +63,7 @@ type fakeAgentTLS struct {
 	preserveUpdateStatus bool
 	validatePeerSecrets  bool
 	beforePut            func(int, string, models.Resource)
+	operations           []string
 	info                 agentmodels.HostInfo
 }
 
@@ -97,7 +98,7 @@ func newFakeAgentTLS(t *testing.T) (*httptest.Server, *models.AgentTLS, *fakeAge
 	})
 	definition := models.ResourceDefinition{APIVersion: "test/v1", Kind: "Service", SpecSchema: json.RawMessage(`{"type":"object"}`), SchemaHash: "hash", Actions: []models.ActionDefinition{{Name: "importSecret", Title: "Import", ResultType: models.ActionResultJSON, Mutating: true}}, Ports: []models.PortDefinition{{Name: "tunnel", LinkKinds: []string{"test-link"}, RemotePorts: []string{"tunnel"}}}}
 	testProvider := models.ProviderDefinition{Name: "test", Version: "1", Resources: []models.ResourceDefinition{definition, {APIVersion: "test/v1", Kind: "Interface", SpecSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"addr":{"type":"string"}}}`), SchemaHash: "hash", Ports: definition.Ports, Actions: definition.Actions}, {APIVersion: "test/v1", Kind: "Peer", SpecSchema: json.RawMessage(`{"type":"object"}`), SchemaHash: "hash", Actions: definition.Actions}}}
-	awgProvider := models.ProviderDefinition{Name: "awg", Version: "1", Resources: []models.ResourceDefinition{{APIVersion: "awg.ks-tool.dev/v1", Kind: "Interface", SpecSchema: json.RawMessage(`{"type":"object"}`), SchemaHash: "hash", Actions: definition.Actions}, {APIVersion: "awg.ks-tool.dev/v1", Kind: "Peer", SpecSchema: json.RawMessage(`{"type":"object"}`), SchemaHash: "hash", Actions: definition.Actions}}}
+	awgProvider := models.ProviderDefinition{Name: "awg", Version: "1", Resources: []models.ResourceDefinition{{APIVersion: "awg.ks-tool.dev/v1", Kind: "Interface", SpecSchema: json.RawMessage(`{"type":"object"}`), SchemaHash: "hash", Ports: definition.Ports, Actions: definition.Actions}, {APIVersion: "awg.ks-tool.dev/v1", Kind: "Peer", SpecSchema: json.RawMessage(`{"type":"object"}`), SchemaHash: "hash", Actions: definition.Actions}}}
 	mux.HandleFunc("GET /v2/manifest", func(w http.ResponseWriter, r *http.Request) {
 		fa.mu.Lock()
 		awg := fa.awg
@@ -153,6 +154,7 @@ func newFakeAgentTLS(t *testing.T) (*httptest.Server, *models.AgentTLS, *fakeAge
 		}
 		fa.mu.Lock()
 		fa.putProviders = append(fa.putProviders, r.PathValue("provider"))
+		fa.operations = append(fa.operations, "put "+key)
 		previous, exists := fa.resources[key]
 		fa.putOrder = append(fa.putOrder, desired.Kind)
 		fa.putSpecs = append(fa.putSpecs, append(json.RawMessage(nil), desired.Spec...))
@@ -218,6 +220,7 @@ func newFakeAgentTLS(t *testing.T) (*httptest.Server, *models.AgentTLS, *fakeAge
 		fa.mu.Lock()
 		fa.actionCalls++
 		fa.actionResources = append(fa.actionResources, r.PathValue("kind")+"/"+r.PathValue("name"))
+		fa.operations = append(fa.operations, "action "+r.PathValue("kind")+"/"+r.PathValue("name")+" "+r.PathValue("action"))
 		fa.actionArguments = input.Arguments
 		failed := fa.actionFailures > 0
 		if failed {
@@ -237,6 +240,7 @@ func newFakeAgentTLS(t *testing.T) (*httptest.Server, *models.AgentTLS, *fakeAge
 	mux.HandleFunc("DELETE /v2/providers/{provider}/resources/{kind}/{name}", func(w http.ResponseWriter, r *http.Request) {
 		fa.mu.Lock()
 		fa.deleteProviders = append(fa.deleteProviders, r.PathValue("provider"))
+		fa.operations = append(fa.operations, "delete "+r.PathValue("kind")+"/"+r.PathValue("name"))
 		delete(fa.resources, r.PathValue("kind")+"/"+r.PathValue("name"))
 		fa.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)

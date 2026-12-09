@@ -70,9 +70,24 @@ func TestServerAdoptionMergesDuplicateMigratedTunnelPeer(t *testing.T) {
 	}
 	secret, err := svc.store.Secrets().Get(tunnel.ID)
 	if err != nil || secret.PresharedKey != "tunnel-psk" {
-		t.Fatalf("tunnel PSK was not assigned to the canonical resource: %+v, %v", secret, err)
+		t.Fatalf("tunnel PSK was not assigned to the canonical resource: %v", err)
 	}
 	if agent.actionCalls == 0 || !strings.Contains(string(agent.actionArguments), `"presharedKey":"tunnel-psk"`) {
-		t.Fatalf("tunnel PSK was not imported: calls=%d arguments=%s", agent.actionCalls, agent.actionArguments)
+		t.Fatalf("tunnel PSK was not imported: calls=%d", agent.actionCalls)
+	}
+	// Both resources name one live peer: the duplicate has to go before the
+	// canonical peer's secret import, or that import brings the peer back only
+	// for the deletion to take it off again.
+	deletedAt, importedAt := -1, -1
+	for index, operation := range agent.operations {
+		switch operation {
+		case "delete Peer/" + imported.Name:
+			deletedAt = index
+		case "action Peer/" + tunnelName + " importSecret":
+			importedAt = index
+		}
+	}
+	if deletedAt < 0 || importedAt < 0 || deletedAt > importedAt {
+		t.Fatalf("duplicate was not removed before the canonical secret import: %v", agent.operations)
 	}
 }

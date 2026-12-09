@@ -61,7 +61,14 @@ func (s *Service) repairMigratedTunnelPeers(serverID string) error {
 		if err != nil && !storage.IsNotFound(err) {
 			return err
 		}
-		if err == nil {
+		hasSecret := err == nil
+		// Both resources name one live peer. Removing the duplicate takes that
+		// peer off the interface, so it goes first: the canonical peer's secret
+		// import right after reconciles the peer back on, with its key.
+		if err := s.DeleteProviderResource(serverID, "awg", duplicate.Kind, duplicate.Name); err != nil {
+			return err
+		}
+		if hasSecret {
 			moved := *secret
 			moved.ResourceID = canonical.ID
 			moved.ServerID = serverID
@@ -72,17 +79,14 @@ func (s *Service) repairMigratedTunnelPeers(serverID string) error {
 		if err := s.saveProviderResource(serverID, canonical); err != nil {
 			return err
 		}
-		if err == nil {
-			definition, schemaErr := s.GetProviderSchema(serverID, "awg")
-			if schemaErr != nil {
-				return schemaErr
+		if hasSecret {
+			definition, err := s.GetProviderSchema(serverID, "awg")
+			if err != nil {
+				return err
 			}
 			if err := s.pushProviderResourceSecret(serverID, definition, canonical); err != nil {
 				return err
 			}
-		}
-		if err := s.DeleteProviderResource(serverID, "awg", duplicate.Kind, duplicate.Name); err != nil {
-			return err
 		}
 	}
 	return nil
