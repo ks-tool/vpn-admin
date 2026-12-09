@@ -42,14 +42,7 @@ func (h *Handler) authLogin(w http.ResponseWriter, r bunrouter.Request) error {
 		return &ErrorResponse{Err: err, Status: http.StatusUnauthorized}
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    h.sessions.create(),
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(sessionTTL.Seconds()),
-	})
+	http.SetCookie(w, sessionCookie(r.Request, h.sessions.create(), int(sessionTTL.Seconds())))
 	log.Info().Fields(fields).Str("username", req.Username).Msg("login succeeded")
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -59,16 +52,24 @@ func (h *Handler) authLogout(w http.ResponseWriter, r bunrouter.Request) error {
 	if c, err := r.Cookie(sessionCookieName); err == nil {
 		h.sessions.revoke(c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	http.SetCookie(w, sessionCookie(r.Request, "", -1))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// sessionCookie is the session cookie for a request: Secure whenever the
+// request came over TLS, so a browser that reaches the admin over HTTPS
+// never sends the session in the clear.
+func sessionCookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	}
 }
 
 func (h *Handler) authMe(w http.ResponseWriter, r bunrouter.Request) error {

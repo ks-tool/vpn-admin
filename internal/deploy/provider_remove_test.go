@@ -49,7 +49,7 @@ func TestRemoveProviderFromPack(t *testing.T) {
 		}
 		return nil
 	}
-	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", User: "root", Key: "/tmp/id"}}
+	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", User: "root", Key: "/tmp/id", HostKey: packTestHostKey(t)}}
 	if err := RemoveProviderFromPack(context.Background(), srv, "awg", "", ""); err != nil {
 		t.Fatal(err)
 	}

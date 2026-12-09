@@ -21,6 +21,7 @@ import {toast} from 'sonner';
 import {FormField} from '@/components/common/FormField';
 import {Modal} from '@/components/common/Modal';
 import {buttons, inputs} from '@/components/common/controls';
+import {cn} from '@/lib/utils';
 import {listArtifactTags, listProviderRepositories, listRegistrySources} from '@/services/registrySources';
 import type {AgentDeployment, ProviderDeployment, ProviderRepository, Registry, RegistrySource, Server} from '@/types';
 
@@ -61,9 +62,9 @@ export function ArtifactDeploymentModal(props: Props) {
     const [providerName, setProviderName] = useState('');
     const [tags, setTags] = useState<string[]>([]);
     const [tag, setTag] = useState('');
-    const [userspace, setUserspace] = useState(false);
+    const [deployOptions, setDeployOptions] = useState('');
     const [agentAddress, setAgentAddress] = useState(props.kind === 'agent' ? props.server.agent?.addr || '127.0.0.1:8080' : '');
-    const [mtls, setMTLS] = useState(props.kind === 'agent' && Boolean(props.server.agent?.tls));
+    const [mtls, setMTLS] = useState(props.kind === 'agent' && Boolean(props.server.agent?.tlsConfigured));
     const [loading, setLoading] = useState(false);
     const [loadError, setLoadError] = useState('');
     const availableSources = sources.filter(source => source.type === kind);
@@ -155,6 +156,24 @@ export function ArtifactDeploymentModal(props: Props) {
         if (host) setAgentAddress(addressWithPort(host, portFromAddress(agentAddress)));
     };
 
+    // The options are whatever the selected provider's pack reads; nothing here
+    // knows the provider, so they are only checked to be a JSON object.
+    const providerOptions = (): Record<string, unknown> | undefined => {
+        if (deployOptions.trim() === '') return {};
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(deployOptions);
+        } catch (error) {
+            toast.error(t('servers.deployOptionsInvalid', {error: message(error)}));
+            return undefined;
+        }
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            toast.error(t('servers.deployOptionsNotObject'));
+            return undefined;
+        }
+        return parsed as Record<string, unknown>;
+    };
+
     const submit = () => {
         if (props.kind === 'agent') {
             const settings = {address: agentAddress.trim(), mtls};
@@ -175,18 +194,18 @@ export function ArtifactDeploymentModal(props: Props) {
                 toast.error(t('servers.localProviderNameRequired'));
                 return;
             }
-            props.onDeploy({name, binaryPath: localBinary, options: name === 'awg' ? {userspace} : {}}, {});
+            const options = providerOptions();
+            if (!options) return;
+            props.onDeploy({name, binaryPath: localBinary, options}, {});
             return;
         }
         if (!providerName || !repository || !tag) {
             toast.error(t('servers.providerSelectionRequired'));
             return;
         }
-        props.onDeploy({
-            name: providerName,
-            artifact: `${repository}:${tag}`,
-            options: providerName === 'awg' ? {userspace} : {},
-        }, registry);
+        const options = providerOptions();
+        if (!options) return;
+        props.onDeploy({name: providerName, artifact: `${repository}:${tag}`, options}, registry);
     };
 
     const ready = !!sourceId && (kind !== 'agent' || !!agentAddress.trim()) && (!!localBinary || !!repository && !!tag && (kind === 'agent' || !!providerName));
@@ -224,13 +243,15 @@ export function ArtifactDeploymentModal(props: Props) {
                                 <button type="button" onClick={() => void loadTags(repository, registry)} disabled={busy || loading || !repository} className={buttons.secondary} title={t('common.refresh')}><RefreshCw size={14} className={loading ? 'animate-spin' : ''} /></button>
                             </div>
                         </FormField>
-                        {kind === 'provider' && providerName === 'awg' && (
-                            <label className="flex items-center gap-3 text-sm">
-                                <input type="checkbox" checked={userspace} onChange={event => setUserspace(event.target.checked)} disabled={busy} />
-                                {t('servers.forceUserspace')}
-                            </label>
-                        )}
                     </>
+                )}
+                {kind === 'provider' && (
+                    <FormField label={t('servers.deployOptions')}>
+                        <>
+                            <textarea value={deployOptions} onChange={event => setDeployOptions(event.target.value)} rows={3} disabled={busy} spellCheck={false} className={cn(inputs.primary, 'resize-none font-mono text-xs')} />
+                            <p className="text-xs text-muted-foreground">{t('servers.deployOptionsHint')}</p>
+                        </>
+                    </FormField>
                 )}
                 {kind === 'agent' && (
                     <div className="space-y-4 border-t border-border pt-4 dark:border-white/10">

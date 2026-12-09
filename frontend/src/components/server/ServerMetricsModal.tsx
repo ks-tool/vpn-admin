@@ -32,13 +32,18 @@ import {Modal} from '@/components/common/Modal';
 import {AgentDeployment} from '@/components/server/AgentDeployment';
 import {ResourceManager} from '@/components/resources/ResourceManager';
 import ServerDetail from '@/pages/ServerDetail';
-import {getServerInterfaceMetricsHistory, getServerMetricsHistory} from '@/services/servers';
+import {getServerInterfaceMetrics, getServerInterfaceMetricsHistory, getServerMetricsHistory} from '@/services/servers';
 import {useAppStore} from '@/store';
 import {byName, cn, formatBytes} from '@/lib/utils';
-import {b64ToHex, isPeerConnected} from '@/lib/peers';
-import type {InterfaceHistory, PeerHistoryPoint, SystemHistory, SystemHistoryPoint} from '@/types';
+import type {PeerMetricsPoint, ResourceMetricsHistory, SystemHistory, SystemHistoryPoint} from '@/types';
 
-type ServerHistory = SystemHistory & {interfaces: InterfaceHistory[]};
+type ServerHistory = SystemHistory & {interfaces: ResourceMetricsHistory[]};
+
+// An entry of a resource's metrics belongs to a Peer resource or to the Link
+// that created it, as the provider reports it. The key is what tells the
+// entries of one report apart.
+type MetricsEntry = {peer?: string; link?: string; name?: string; key?: string};
+const entryKey = (entry: MetricsEntry) => entry.link || entry.peer || entry.key || entry.name || '';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 
@@ -109,7 +114,7 @@ const baseOptions: ChartOptions<'line'> = {
 // since the raw counters only ever climb. The first sample has no predecessor
 // to diff against, so the series starts one point in; a counter that went
 // backwards (interface recreated) is clamped to 0.
-function activitySeries(points: PeerHistoryPoint[]): number[] {
+function activitySeries(points: PeerMetricsPoint[]): number[] {
     const out: number[] = [];
     for (let i = 1; i < points.length; i++) {
         const delta = (points[i].rx + points[i].tx) - (points[i - 1].rx + points[i - 1].tx);
@@ -235,6 +240,7 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
     const servers = useAppStore((s) => s.servers);
     const resources = useAppStore((s) => s.resources);
     const [history, setHistory] = useState<ServerHistory | null>(null);
+    const [presence, setPresence] = useState<Map<string, boolean>>(new Map());
     const [loading, setLoading] = useState(true);
     const [manageTab, setManageTab] = useState<ManageTab>('interfaces');
     const [tab, setTab] = useState<MetricsTab>('system');
@@ -250,8 +256,16 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
         void Promise.all([
             getServerMetricsHistory(serverId),
             Promise.all(interfaceIds.map(id => getServerInterfaceMetricsHistory(serverId, id))),
-        ]).then(([system, interfaceHistories]) => {
+            Promise.all(interfaceIds.map(id => getServerInterfaceMetrics(serverId, id))),
+        ]).then(([system, interfaceHistories, snapshots]) => {
             if (cancelled) return;
+            // Whether a peer is online is its provider's call, and only the
+            // provider's current report states it.
+            const online = new Map<string, boolean>();
+            for (const snapshot of snapshots) {
+                for (const peer of snapshot?.peers ?? []) online.set(entryKey(peer), peer.online);
+            }
+            setPresence(online);
             setHistory(system ? {
                 ...system,
                 interfaces: interfaceHistories.filter(history => history !== null),
@@ -295,16 +309,15 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
 
     const points = filtered?.points ?? null;
 
+    // An entry is shown under the name of the Peer resource it belongs to.
     const peerLabels = useMemo(() => {
         const labels = new Map<string, string>();
         const userNames = new Map(users.map(user => [user.id, user.name]));
         for (const resource of resources) {
             if (resource.kind !== 'Peer') continue;
-            const publicKey = typeof resource.spec.publicKey === 'string' ? resource.spec.publicKey : '';
-            const hex = b64ToHex(publicKey);
             const userName = userNames.get(String(resource.spec.userRef ?? ''));
             const peerName = typeof resource.spec.name === 'string' ? resource.spec.name : resource.name;
-            if (hex) labels.set(hex, userName ? `${userName}/${peerName}` : peerName);
+            labels.set(resource.id, userName ? `${userName}/${peerName}` : peerName);
         }
         return labels;
     }, [resources, users]);
@@ -317,19 +330,15 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
                 // timestamp is that sample's — i.e. points shifted by one, which
                 // keeps this array the same length as `activity`.
                 const times = peer.points.slice(1).map((p) => tsMs(p.timestamp));
-                const known = peerLabels.get(peer.publicKey);
-                const label = known ?? shortKey(peer.publicKey);
-                // "Online now" is judged from the peer's most recent retained
-                // sample: its lastHandshake against that sample's own timestamp
-                // (the agent's clock), so host clock skew cancels.
-                const last = peer.points[peer.points.length - 1];
-                const online = last
-                    ? isPeerConnected(last.lastHandshake, new Date(last.timestamp as unknown as string).getTime())
-                    : false;
+                const key = entryKey(peer);
+                // What the provider calls the entry — a link has no Peer resource.
+                const label = peerLabels.get(peer.peer ?? '') ?? peer.name ?? shortKey(key);
                 return {
-                    publicKey: peer.publicKey,
+                    key,
                     label,
-                    online,
+                    // The provider's judgment of right now; an entry its current
+                    // report no longer lists counts as offline.
+                    online: presence.get(key) ?? false,
                     activity,
                     times,
                     total: activity.reduce((sum, v) => sum + v, 0),
@@ -338,7 +347,7 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
         );
         const byLabel = byName<(typeof rows)[number]>((r) => r.label);
         return rows.sort(byLabel);
-    }, [filtered, peerLabels]);
+    }, [filtered, peerLabels, presence]);
 
     const labels = points?.map(timeLabel) ?? [];
 
@@ -536,7 +545,7 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
                             </thead>
                             <tbody>
                                 {peerRows.map((row) => (
-                                    <tr key={row.publicKey} className="border-b border-white/5 last:border-0">
+                                    <tr key={row.key} className="border-b border-white/5 last:border-0">
                                         <td className="whitespace-nowrap py-2 pr-3 align-middle">
                                             <span className="flex items-center gap-2">
                                                 <span
@@ -547,7 +556,7 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
                                                     title={t(row.online ? 'servers.peerOnline' : 'servers.peerOffline')}
                                                     aria-label={t(row.online ? 'servers.peerOnline' : 'servers.peerOffline')}
                                                 />
-                                                <span className="font-mono text-xs dark:text-zinc-300" title={row.publicKey}>
+                                                <span className="font-mono text-xs dark:text-zinc-300" title={row.key}>
                                                     {row.label}
                                                 </span>
                                             </span>

@@ -67,6 +67,7 @@ type Service struct {
 
 func New(s storage.Storage, opts ...Option) *Service {
 	svc := &Service{store: s, tunnels: sshclient.NewManager(), providerRegistry: newProviderRegistry(), geocoder: defaultLocationGeocoder(), deployStatus: newDeployStatusStore(), resourceSyncLock: make(map[string]*sync.Mutex), version: "dev"}
+	svc.tunnels.OnHostKeyTrusted(svc.pinHostKey)
 	for _, opt := range opts {
 		opt(svc)
 	}

@@ -17,15 +17,14 @@
 // Package deploy installs the vpn-agent onto a managed server over SSH. It
 // supports two methods, chosen by the models.AgentSource being deployed:
 //
-//   - systemd (binary): the agent runs as a systemd unit on the host, driving
-//     the AmneziaWG kernel module — see systemd.go. Used for a URL/Path source.
+//   - systemd (binary): the agent runs as a systemd unit on the host — see
+//     systemd.go. Used for a URL/Path source.
 //   - docker (image): the agent runs as a Docker container from the source's
-//     image (the userspace amneziawg-go build) — see docker.go. Used when the
-//     source is an Image.
+//     image — see docker.go. Used when the source is an Image.
 //
-// ToAgent connects and dispatches to the right method; each runs its own
-// pre-deploy check (kernel module for systemd, `docker info` for docker) so a
-// missing prerequisite fails fast with an actionable message.
+// ToAgent connects and dispatches to the right method. The docker path checks
+// that Docker is up first, so a missing prerequisite fails fast with an
+// actionable message.
 package deploy
 
 import (

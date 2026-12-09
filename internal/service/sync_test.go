@@ -33,12 +33,12 @@ import (
 	"github.com/ks-tool/vpn-admin/storage"
 	"github.com/ks-tool/vpn-admin/storage/boltdb"
 	agentmodels "github.com/ks-tool/vpn-agent/v2/models"
-	awgmodels "github.com/ks-tool/vpn-agent/v2/providers/awg/models"
 )
 
 type fakeAgentTLS struct {
 	mu                   sync.Mutex
-	metrics              map[string]awgmodels.InterfaceSnapshot
+	metrics              map[string]models.ResourceMetrics
+	histories            map[string]models.ResourceMetricsHistory
 	resources            map[string]models.Resource
 	schemaCalls          int
 	actionCalls          int
@@ -69,29 +69,29 @@ type fakeAgentTLS struct {
 
 func newFakeAgentTLS(t *testing.T) (*httptest.Server, *models.AgentTLS, *fakeAgentTLS) {
 	t.Helper()
-	fa := &fakeAgentTLS{metrics: make(map[string]awgmodels.InterfaceSnapshot), resources: make(map[string]models.Resource), info: agentmodels.HostInfo{Backend: "kernel", Version: "test"}}
+	fa := &fakeAgentTLS{metrics: make(map[string]models.ResourceMetrics), histories: make(map[string]models.ResourceMetricsHistory), resources: make(map[string]models.Resource), info: agentmodels.HostInfo{Backend: "kernel", Version: "test"}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v2/providers/awg/bridge/metrics", func(w http.ResponseWriter, r *http.Request) {
+	// The provider-neutral metrics of a resource. A resource missing from the
+	// map answers like a provider that keeps no metrics.
+	mux.HandleFunc("GET /v2/providers/{provider}/resources/{kind}/{name}/metrics", func(w http.ResponseWriter, r *http.Request) {
 		fa.mu.Lock()
-		snapshot := awgmodels.MetricsSnapshot{Interfaces: make([]awgmodels.InterfaceSnapshot, 0, len(fa.metrics))}
-		for _, item := range fa.metrics {
-			snapshot.Interfaces = append(snapshot.Interfaces, item)
+		defer fa.mu.Unlock()
+		report, ok := fa.metrics[r.PathValue("kind")+"/"+r.PathValue("name")]
+		if !ok {
+			http.Error(w, "provider does not support resource metrics", http.StatusNotFound)
+			return
 		}
-		fa.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(snapshot)
+		_ = json.NewEncoder(w).Encode(report)
 	})
-	mux.HandleFunc("GET /v2/providers/awg/bridge/metrics/history", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v2/providers/{provider}/resources/{kind}/{name}/metrics/history", func(w http.ResponseWriter, r *http.Request) {
 		fa.mu.Lock()
-		history := awgmodels.SystemHistory{Interfaces: make([]awgmodels.InterfaceHistory, 0, len(fa.metrics))}
-		for name, item := range fa.metrics {
-			iface := awgmodels.InterfaceHistory{Interface: name}
-			for _, peer := range item.Peers {
-				iface.Peers = append(iface.Peers, awgmodels.PeerHistory{PublicKey: peer.PublicKey, Points: []awgmodels.PeerHistoryPoint{{RxBytes: peer.RxBytes, TxBytes: peer.TxBytes, LastHandshake: peer.LastHandshake}}})
-			}
-			history.Interfaces = append(history.Interfaces, iface)
+		defer fa.mu.Unlock()
+		report, ok := fa.histories[r.PathValue("kind")+"/"+r.PathValue("name")]
+		if !ok {
+			http.Error(w, "provider does not support resource metrics", http.StatusNotFound)
+			return
 		}
-		fa.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(history)
+		_ = json.NewEncoder(w).Encode(report)
 	})
 	mux.HandleFunc("GET /info", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(fa.info)
@@ -210,8 +210,7 @@ func newFakeAgentTLS(t *testing.T) (*httptest.Server, *models.AgentTLS, *fakeAge
 			_ = json.Unmarshal(item.Spec, &spec)
 			_ = json.Unmarshal(input.Arguments, &arguments)
 			if len(arguments.PrivateKey) > 0 {
-				privateKey, err := awgmodels.ParseKey(arguments.PrivateKey)
-				if err != nil || resourceTestPublicKey(privateKey) != spec.PublicKey {
+				if testPublicKey(t, arguments.PrivateKey) != spec.PublicKey {
 					http.Error(w, "private key does not match peer public key", http.StatusInternalServerError)
 					return
 				}
@@ -301,8 +300,12 @@ func newFakeAgentTLS(t *testing.T) (*httptest.Server, *models.AgentTLS, *fakeAge
 	return ts, tlsMaterial, fa
 }
 
+// newTestService is a Service on a throwaway database under a throwaway
+// HOME: the caches the service keeps next to the real one — provider schemas,
+// downloaded releases — must never be written by a test.
 func newTestService(t *testing.T) *Service {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	db, err := boltdb.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +326,8 @@ func newTestServerWithAgent(t *testing.T) (*Service, *models.Server, *fakeAgentT
 	if err != nil {
 		t.Fatal(err)
 	}
-	return svc, server, agent
+	stored := storedServer(t, svc, server.ID)
+	return svc, &stored, agent
 }
 
 func TestSyncReportsRemoteOnlyWithoutAdopting(t *testing.T) {

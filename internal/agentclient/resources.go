@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -88,6 +89,44 @@ func (c *Client) RunResourceAction(ctx context.Context, provider, kind, name, ac
 	return &result, nil
 }
 
+// NotFoundError reports that the agent has no metrics for a resource: the
+// provider keeps none, or the resource is not there.
+type NotFoundError struct {
+	Resource string
+}
+
+func (e *NotFoundError) Error() string {
+	return fmt.Sprintf("no metrics for %s on agent", e.Resource)
+}
+
+// ResourceMetrics fetches the metrics a provider keeps for one of its
+// resources, in the shape every provider shares.
+func (c *Client) ResourceMetrics(ctx context.Context, provider, kind, name string) (*models.ResourceMetrics, error) {
+	var report models.ResourceMetrics
+	if err := c.metricsRequest(ctx, provider, kind, name, "/metrics", &report); err != nil {
+		return nil, err
+	}
+	return &report, nil
+}
+
+// ResourceMetricsHistory fetches the retained samples of the same resource.
+func (c *Client) ResourceMetricsHistory(ctx context.Context, provider, kind, name string) (*models.ResourceMetricsHistory, error) {
+	var report models.ResourceMetricsHistory
+	if err := c.metricsRequest(ctx, provider, kind, name, "/metrics/history", &report); err != nil {
+		return nil, err
+	}
+	return &report, nil
+}
+
+func (c *Client) metricsRequest(ctx context.Context, provider, kind, name, suffix string, output any) error {
+	err := c.resourceRequest(ctx, http.MethodGet, resourcePath(provider, kind, name)+suffix, nil, output)
+	var failure *HTTPError
+	if errors.As(err, &failure) && failure.StatusCode == http.StatusNotFound {
+		return &NotFoundError{Resource: kind + "/" + name}
+	}
+	return err
+}
+
 func resourcePath(provider, kind, name string) string {
 	return "/v2/providers/" + url.PathEscape(provider) + "/resources/" + url.PathEscape(kind) + "/" + url.PathEscape(name)
 }
@@ -117,7 +156,7 @@ func (c *Client) resourceRequest(ctx context.Context, method, path string, input
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return responseError(resp, "")
+		return responseError(resp)
 	}
 	if output == nil || resp.StatusCode == http.StatusNoContent {
 		return nil

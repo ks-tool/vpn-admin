@@ -27,6 +27,7 @@ import (
 
 	"github.com/ks-tool/vpn-admin/internal/deploy"
 	"github.com/ks-tool/vpn-admin/internal/pki"
+	"github.com/ks-tool/vpn-admin/internal/sshclient"
 	"github.com/ks-tool/vpn-admin/models"
 	"github.com/ks-tool/vpn-admin/storage"
 
@@ -51,25 +52,52 @@ func (s *Service) ensureTunnel(srv *models.Server) error {
 }
 
 // ServerInput carries all fields required/optional for server creation/update.
+// It is the only direction secrets travel: a server is never handed back with
+// them (models.ServerView). An update that carries no SSH credential keeps the
+// stored one.
 type ServerInput struct {
 	Name  string
 	Info  models.ServerInfo
 	SSH   models.SSHConfig
 	Agent models.Agent
+	// AgentTLS says whether the agent keeps its TLS material: nil (or true)
+	// keeps what is stored unless the input brings new material, false drops
+	// it, so the agent is reached through the SSH tunnel only.
+	AgentTLS *bool `json:"agentTls,omitempty"`
 }
 
-func (s *Service) ListServers() ([]models.Server, error) {
+// Every method below hands out models.ServerView: the stored SSH credentials
+// and the agent's TLS private keys stay in storage.
+
+func (s *Service) ListServers() ([]models.ServerView, error) {
 	debugOp("ListServers").Msg("listing servers")
-	return s.store.Servers().List()
+	servers, err := s.store.Servers().List()
+	if err != nil {
+		return nil, err
+	}
+	views := make([]models.ServerView, len(servers))
+	for i := range servers {
+		views[i] = servers[i].View()
+	}
+	return views, nil
 }
 
-func (s *Service) GetServer(id string) (*models.Server, error) {
+func (s *Service) GetServer(id string) (*models.ServerView, error) {
 	debugOp("GetServer").Str("server_id", id).Msg("getting server")
 	sID, err := uuid.Parse(id)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.Servers().Get(sID)
+	return s.serverView(sID)
+}
+
+func (s *Service) serverView(sID uuid.UUID) (*models.ServerView, error) {
+	srv, err := s.store.Servers().Get(sID)
+	if err != nil {
+		return nil, err
+	}
+	view := srv.View()
+	return &view, nil
 }
 
 // ServerAgentStatus first completes any pending v1 inventory migration through
@@ -159,7 +187,7 @@ func (s *Service) ServerAgentStatus(id string) (models.AgentStatus, error) {
 	return models.AgentStatusOK, nil
 }
 
-func (s *Service) CreateServer(in ServerInput) (*models.Server, error) {
+func (s *Service) CreateServer(in ServerInput) (*models.ServerView, error) {
 	debugOp("CreateServer").Str("name", in.Name).Msg("creating server")
 	if len(in.Name) == 0 {
 		return nil, fmt.Errorf("server name is required")
@@ -178,16 +206,17 @@ func (s *Service) CreateServer(in ServerInput) (*models.Server, error) {
 	if err := s.store.Servers().Set(srv); err != nil {
 		return nil, err
 	}
+	view := srv.View()
 	// A freshly created server has nothing on it yet (no interfaces/peers to
 	// push, no agent necessarily deployed there), so unlike UpdateServer
 	// there's no reason to dial it right away — that only produces a
 	// spurious "dial ... i/o timeout" warning when the agent isn't installed
 	// yet. The first tunnel attempt happens on the next admin restart
 	// (StartTunnels) or once an interface/agent action actually needs it.
-	return srv, nil
+	return &view, nil
 }
 
-func (s *Service) UpdateServer(id string, in ServerInput) (*models.Server, error) {
+func (s *Service) UpdateServer(id string, in ServerInput) (*models.ServerView, error) {
 	debugOp("UpdateServer").Str("server_id", id).Str("name", in.Name).Msg("updating server")
 	sID, err := uuid.Parse(id)
 	if err != nil {
@@ -229,15 +258,33 @@ func (s *Service) UpdateServer(id string, in ServerInput) (*models.Server, error
 		return nil, err
 	}
 
-	// MonitoringDisabled and ProfilingEnabled are agent *desired-state* flags
-	// owned exclusively by the dedicated toggles (SetServerMonitoring /
-	// SetServerProfiling), never the edit form — which doesn't round-trip them,
-	// so in.Agent always carries their zero value. Preserve the stored values
-	// through this wholesale Agent replace, or an unrelated edit would silently
-	// re-enable monitoring / turn profiling back off (and stop SyncServer from
-	// re-applying them).
+	// MonitoringDisabled is an agent *desired-state* flag owned by its
+	// dedicated toggle (SetServerMonitoring), never the edit form — which
+	// doesn't round-trip it, so in.Agent always carries its zero value.
+	// Preserve the stored value through this wholesale Agent replace, or an
+	// unrelated edit would silently re-enable monitoring.
 	in.Agent.MonitoringDisabled = srv.Agent.MonitoringDisabled
-	in.Agent.ProfilingEnabled = srv.Agent.ProfilingEnabled
+	// Installed is the deploys' to set, for the same reason.
+	in.Agent.Installed = srv.Agent.Installed
+	// The TLS material is never handed out (models.ServerView), so an edit
+	// usually cannot send it back: what is stored is kept, replaced only by
+	// material the input brings, and dropped when the input says so (see
+	// ServerInput.AgentTLS).
+	switch {
+	case !in.Agent.TLS.IsZero():
+	case in.AgentTLS != nil && !*in.AgentTLS:
+		in.Agent.TLS = nil
+	default:
+		in.Agent.TLS = srv.Agent.TLS
+	}
+	// The pinned host key belongs to the SSH endpoint: another host or port is
+	// another server as far as the pin knows, so it is recorded anew on the
+	// first connection to it (see pinHostKey).
+	if in.SSH.Host != srv.SSH.Host || in.SSH.Port != srv.SSH.Port {
+		in.SSH.HostKey = ""
+	} else {
+		in.SSH.HostKey = srv.SSH.HostKey
+	}
 
 	credentialsChanged := in.SSH.Key != srv.SSH.Key || in.SSH.KeyData != srv.SSH.KeyData || in.SSH.Password != srv.SSH.Password
 	srv.Name = in.Name
@@ -256,7 +303,67 @@ func (s *Service) UpdateServer(id string, in ServerInput) (*models.Server, error
 	// agent status and the explicit unlock flow rather than turning the update
 	// into a 500 response.
 	_ = s.ensureTunnel(srv)
-	return srv, nil
+	view := srv.View()
+	return &view, nil
+}
+
+// pinHostKey records key as serverID's pinned host key when the server has
+// none: it is the key the server presented on its first connection, and every
+// later one has to present the same (see sshclient.DialTrusted). A pin set in
+// the meantime is kept.
+func (s *Service) pinHostKey(serverID uuid.UUID, key string) {
+	srv, err := s.store.Servers().Get(serverID)
+	if err != nil {
+		log.Warn().Err(err).Str("server_id", serverID.String()).Msg("failed to record the server's host key")
+		return
+	}
+	if len(srv.SSH.HostKey) > 0 {
+		return
+	}
+	srv.SSH.HostKey = key
+	if err := s.store.Servers().Set(srv); err != nil {
+		log.Warn().Err(err).Str("server_id", serverID.String()).Msg("failed to record the server's host key")
+	}
+}
+
+// TrustServerHostKey drops the server's pinned host key and connects once, so
+// the key it presents now — the one the caller has checked by its fingerprint
+// — becomes the pin. It is the way past a *sshclient.HostKeyMismatchError,
+// which otherwise keeps every connection to the server closed.
+func (s *Service) TrustServerHostKey(id string) (*models.ServerView, error) {
+	debugOp("TrustServerHostKey").Str("server_id", id).Msg("trusting the server's host key again")
+	sID, err := uuid.Parse(id)
+	if err != nil {
+		return nil, err
+	}
+	srv, err := s.store.Servers().Get(sID)
+	if err != nil {
+		return nil, err
+	}
+	srv.SSH.HostKey = ""
+	if err := s.store.Servers().Set(srv); err != nil {
+		return nil, err
+	}
+	if err := s.checkHostKey(srv); err != nil {
+		return nil, err
+	}
+	return s.serverView(sID)
+}
+
+// checkHostKey connects to srv once before a deployment opens SSH connections
+// of its own, so a server that presents another key than the pinned one is
+// refused with a *sshclient.HostKeyMismatchError before anything is deployed.
+// The first connection leaves the pin (see pinHostKey); the pack host target
+// is then checked against it too (deploy.writeKnownHosts).
+func (s *Service) checkHostKey(srv *models.Server) error {
+	client, err := sshclient.DialTrusted(srv.SSH, s.tunnels.PassphraseFor(srv.ID), func(key string) {
+		srv.SSH.HostKey = key
+		s.pinHostKey(srv.ID, key)
+	})
+	if err != nil {
+		return fmt.Errorf("connect to %s: %w", srv.SSH.Host, err)
+	}
+	return client.Close()
 }
 
 // UnlockServerSSH caches passphrase as the passphrase for the server's SSH
@@ -336,7 +443,7 @@ func (s *Service) configureAgentDeployment(srv *models.Server, settings *models.
 // server's agent and stores them on the server record. The server cert's
 // SAN is derived from Agent.Address so it matches whatever "white" IP or
 // hostname the agent will be reached on directly (without an SSH tunnel).
-func (s *Service) GenerateAgentTLS(id string) (*models.Server, error) {
+func (s *Service) GenerateAgentTLS(id string) (*models.ServerView, error) {
 	debugOp("GenerateAgentTLS").Str("server_id", id).Msg("generating agent TLS material")
 	sID, err := uuid.Parse(id)
 	if err != nil {
@@ -349,7 +456,10 @@ func (s *Service) GenerateAgentTLS(id string) (*models.Server, error) {
 	if err := issueAgentTLS(srv); err != nil {
 		return nil, err
 	}
-	return srv, s.store.Servers().Set(srv)
+	if err := s.store.Servers().Set(srv); err != nil {
+		return nil, err
+	}
+	return s.serverView(sID)
 }
 
 func issueAgentTLS(srv *models.Server) error {
@@ -438,9 +548,12 @@ func (s *Service) DeployAgent(id string, agentSourceID string) error {
 
 	s.deployStatus.start(sID)
 	go func() {
-		err := deploy.ToAgent(context.Background(), *srv, *src, udpPorts, s.tunnels.PassphraseFor(sID), s.tunnels.SudoPasswordFor(sID), func(step string) {
-			s.deployStatus.setStep(sID, step)
-		})
+		err := s.connectForDeploy(srv)
+		if err == nil {
+			err = deploy.ToAgent(context.Background(), *srv, *src, udpPorts, s.tunnels.PassphraseFor(sID), s.tunnels.SudoPasswordFor(sID), func(step string) {
+				s.deployStatus.setStep(sID, step)
+			})
+		}
 		s.deployStatus.finish(sID, err)
 		if err != nil {
 			return

@@ -14,7 +14,7 @@ export function BasicAuthEnabled():Promise<boolean>;
 
 export function ChangeCredentials(arg1:string,arg2:string,arg3:string):Promise<void>;
 
-export function CreateAgentSource(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean,arg6:boolean):Promise<models.AgentSource>;
+export function CreateAgentSource(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<models.AgentSource>;
 
 export function CreateNetworkInterface(arg1:string,arg2:service.NetworkInterfaceInput):Promise<models.Topology>;
 
@@ -22,7 +22,7 @@ export function CreateProviderLink(arg1:string,arg2:string):Promise<models.Link>
 
 export function CreateRegistrySource(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<models.RegistrySource>;
 
-export function CreateServer(arg1:service.ServerInput):Promise<models.Server>;
+export function CreateServer(arg1:service.ServerInput):Promise<models.ServerView>;
 
 export function CreateUser(arg1:service.UserInput):Promise<models.User>;
 
@@ -52,7 +52,7 @@ export function DeployAgentPack(arg1:string,arg2:models.AgentDeployment):Promise
 
 export function DeployProvider(arg1:string,arg2:models.ProviderDeployment,arg3:models.Registry):Promise<void>;
 
-export function GenerateAgentTLS(arg1:string):Promise<models.Server>;
+export function GenerateAgentTLS(arg1:string):Promise<models.ServerView>;
 
 export function GetDeployStatus(arg1:string):Promise<models.DeployStatus>;
 
@@ -64,17 +64,15 @@ export function GetProviderResourceStatus(arg1:string,arg2:string,arg3:string,ar
 
 export function GetProviderSchema(arg1:string,arg2:string):Promise<models.ProviderDefinition>;
 
-export function GetServer(arg1:string):Promise<models.Server>;
+export function GetServer(arg1:string):Promise<models.ServerView>;
 
-export function GetServerInterfaceMetrics(arg1:string,arg2:string):Promise<models.InterfaceSnapshot>;
+export function GetServerInterfaceMetrics(arg1:string,arg2:string):Promise<models.ResourceMetrics>;
 
-export function GetServerInterfaceMetricsHistory(arg1:string,arg2:string):Promise<models.InterfaceHistory>;
+export function GetServerInterfaceMetricsHistory(arg1:string,arg2:string):Promise<models.ResourceMetricsHistory>;
 
 export function GetServerMetrics(arg1:string):Promise<models.SystemSnapshot>;
 
 export function GetServerMetricsHistory(arg1:string):Promise<models.SystemHistory>;
-
-export function GetServerProfile(arg1:string,arg2:string,arg3:number):Promise<service.ProfileDump>;
 
 export function GetTopology():Promise<models.Topology>;
 
@@ -98,7 +96,7 @@ export function ListRegistrySources():Promise<Array<models.RegistrySource>>;
 
 export function ListResources(arg1:string):Promise<Array<models.Resource>>;
 
-export function ListServers():Promise<Array<models.Server>>;
+export function ListServers():Promise<Array<models.ServerView>>;
 
 export function ListUsers():Promise<Array<models.User>>;
 
@@ -128,8 +126,6 @@ export function SaveLogs():Promise<boolean>;
 
 export function SaveQRCode(arg1:string,arg2:string,arg3:string):Promise<boolean>;
 
-export function SaveServerProfile(arg1:string,arg2:string,arg3:number):Promise<boolean>;
-
 export function SaveTextFile(arg1:string,arg2:string,arg3:string):Promise<boolean>;
 
 export function SelectFile(arg1:string):Promise<string>;
@@ -142,9 +138,7 @@ export function SetBasicAuthEnabled(arg1:boolean):Promise<void>;
 
 export function SetDebugLogging(arg1:boolean):Promise<void>;
 
-export function SetServerMonitoring(arg1:string,arg2:boolean):Promise<models.Server>;
-
-export function SetServerProfiling(arg1:string,arg2:boolean):Promise<models.Server>;
+export function SetServerMonitoring(arg1:string,arg2:boolean):Promise<models.ServerView>;
 
 export function StartTunnels():Promise<void>;
 
@@ -152,17 +146,19 @@ export function StopTunnels():Promise<void>;
 
 export function SyncServer(arg1:string):Promise<void>;
 
+export function TrustServerHostKey(arg1:string):Promise<models.ServerView>;
+
 export function UnlockServerSSH(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
 export function UnlockServerSudo(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
-export function UpdateAgentSource(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean,arg7:boolean):Promise<models.AgentSource>;
+export function UpdateAgentSource(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean):Promise<models.AgentSource>;
 
 export function UpdateNetworkInterface(arg1:string,arg2:service.NetworkInterfaceInput):Promise<models.Topology>;
 
 export function UpdateRegistrySource(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean):Promise<models.RegistrySource>;
 
-export function UpdateServer(arg1:string,arg2:service.ServerInput):Promise<models.Server>;
+export function UpdateServer(arg1:string,arg2:service.ServerInput):Promise<models.ServerView>;
 
 export function UpdateTopologyServer(arg1:string,arg2:service.TopologyServerInput):Promise<models.Topology>;
 

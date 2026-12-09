@@ -154,7 +154,8 @@ func newLinkTestServer(t *testing.T, svc *Service, name string) (*models.Server,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return server, agent
+	stored := storedServer(t, svc, server.ID)
+	return &stored, agent
 }
 
 func newLinkTestResource(t *testing.T, svc *Service, server *models.Server) models.Resource {

@@ -138,8 +138,7 @@ func New(svc *service.Service, rootGroup *bunrouter.Group) *SessionStore {
 			gr.GET("/agent-status", h.serverAgentStatus)
 			gr.GET("/host-info", h.serverHostInfo)
 			gr.PATCH("/monitoring", h.serverSetMonitoring)
-			gr.PATCH("/profiling", h.serverSetProfiling)
-			gr.GET("/profile", h.serverProfileDownload)
+			gr.POST("/ssh/host-key", h.serverTrustHostKey)
 			gr.POST("/ssh/unlock", h.serverUnlockSSH)
 			gr.POST("/sudo/unlock", h.serverUnlockSudo)
 

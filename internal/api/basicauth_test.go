@@ -28,6 +28,7 @@ import (
 
 func newTestServiceForAPI(t *testing.T) *service.Service {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	db, err := boltdb.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)

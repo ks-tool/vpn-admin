@@ -56,6 +56,10 @@ type Manager struct {
 	sudoPasswords      map[uuid.UUID]string
 	globalSudoPassword string
 	hasGlobalSudo      bool
+
+	// trustHostKey, when set, is told the host key a server presented on its
+	// first connection, for the owner of the servers to pin (see OnHostKeyTrusted).
+	trustHostKey func(serverID uuid.UUID, key string)
 }
 
 // NewManager returns an empty Manager. Call Open for each server to
@@ -66,6 +70,23 @@ func NewManager() *Manager {
 		passphrases:   make(map[uuid.UUID]string),
 		sudoPasswords: make(map[uuid.UUID]string),
 	}
+}
+
+// OnHostKeyTrusted sets the function told, as serverID's host key, each key a
+// server presents while it has none pinned yet — so the first connection to a
+// server leaves a pin every later connection is checked against (see
+// DialTrusted). It is set once, before the first Open.
+func (m *Manager) OnHostKeyTrusted(trust func(serverID uuid.UUID, key string)) {
+	m.trustHostKey = trust
+}
+
+// hostKeyTruster is the trust callback for dialing serverID: nil when the
+// Manager has nobody to tell.
+func (m *Manager) hostKeyTruster(serverID uuid.UUID) func(key string) {
+	if m.trustHostKey == nil {
+		return nil
+	}
+	return func(key string) { m.trustHostKey(serverID, key) }
 }
 
 // SetPassphrase caches passphrase as serverID's SSH key passphrase, used by
@@ -161,7 +182,7 @@ func (m *Manager) OpenAll(servers []models.Server) map[uuid.UUID]error {
 // Open dials sshCfg and stores the resulting tunnel client under serverID,
 // closing any previously open tunnel for that server first.
 func (m *Manager) Open(serverID uuid.UUID, sshCfg models.SSHConfig, agentAddr string) error {
-	client, err := Dial(sshCfg, m.PassphraseFor(serverID))
+	client, err := DialTrusted(sshCfg, m.PassphraseFor(serverID), m.hostKeyTruster(serverID))
 	if err != nil {
 		return fmt.Errorf("server %s: %w", serverID, err)
 	}

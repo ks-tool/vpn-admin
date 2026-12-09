@@ -35,15 +35,3 @@ func (s *Service) syncMonitoringState(serverID uuid.UUID) {
 		log.Warn().Err(err).Str("server_id", serverID.String()).Msg("failed to re-apply monitoring state")
 	}
 }
-
-func (s *Service) syncProfilingState(serverID uuid.UUID) {
-	server, err := s.store.Servers().Get(serverID)
-	if err != nil || !server.Agent.ProfilingEnabled {
-		return
-	}
-	if err := s.callAgent(server, func(ctx context.Context, client *agentclient.Client) error {
-		return client.SetProfilingEnabled(ctx, true)
-	}); err != nil {
-		log.Warn().Err(err).Str("server_id", serverID.String()).Msg("failed to re-apply profiling state")
-	}
-}

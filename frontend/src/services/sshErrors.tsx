@@ -34,6 +34,16 @@ export function throwIfPassphraseRequired(message: string | undefined): void {
     }
 }
 
+// Matches internal/sshclient.sshHostKeyMarker: the server presented another
+// SSH host key than the one recorded on its first connection, and so was not
+// connected to. Recognized the same way as the passphrase marker.
+export const SSH_HOST_KEY_MARKER = 'SSH_HOST_KEY_MISMATCH';
+
+/** Whether the message of a failed connection says the server's SSH host key changed. */
+export function isHostKeyMismatch(message: string | undefined): boolean {
+    return message?.includes(SSH_HOST_KEY_MARKER) ?? false;
+}
+
 // Matches internal/sshclient.sudoPasswordMarker. Same cross-transport string
 // detection as the passphrase marker above — surfaced when a deploy needs sudo
 // (non-root SSH user) but the host requires a password for it.

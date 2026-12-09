@@ -32,14 +32,14 @@ func TestConfigureAgentDeployment(t *testing.T) {
 		Agent: models.Agent{
 			Address:            "127.0.0.1:8080",
 			MonitoringDisabled: true,
-			ProfilingEnabled:   true,
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	current := storedServer(t, svc, srv.ID)
 
-	if err := svc.configureAgentDeployment(srv, &models.AgentDeploymentSettings{Address: "vpn.example.com:8443", MTLS: true}); err != nil {
+	if err := svc.configureAgentDeployment(&current, &models.AgentDeploymentSettings{Address: "vpn.example.com:8443", MTLS: true}); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := svc.store.Servers().Get(srv.ID)
@@ -49,7 +49,7 @@ func TestConfigureAgentDeployment(t *testing.T) {
 	if stored.Agent.Address != "vpn.example.com:8443" || stored.Agent.TLS.IsZero() {
 		t.Fatalf("mTLS settings were not saved: %+v", stored.Agent)
 	}
-	if !stored.Agent.MonitoringDisabled || !stored.Agent.ProfilingEnabled {
+	if !stored.Agent.MonitoringDisabled {
 		t.Fatalf("unrelated agent settings changed: %+v", stored.Agent)
 	}
 	block, _ := pem.Decode([]byte(stored.Agent.TLS.Server.Certificate))
@@ -86,6 +86,7 @@ func TestConfigureAgentDeploymentRejectsInvalidSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	current := storedServer(t, svc, srv.ID)
 
 	for _, settings := range []*models.AgentDeploymentSettings{
 		{Address: ""},
@@ -94,7 +95,7 @@ func TestConfigureAgentDeploymentRejectsInvalidSettings(t *testing.T) {
 		{Address: "127.0.0.1:http"},
 		{Address: "192.0.2.10:8080"},
 	} {
-		if err := svc.configureAgentDeployment(srv, settings); err == nil {
+		if err := svc.configureAgentDeployment(&current, settings); err == nil {
 			t.Errorf("settings were accepted: %+v", settings)
 		}
 	}
@@ -116,7 +117,8 @@ func TestAgentInstallStateIsPersisted(t *testing.T) {
 	if server.Agent.Installed {
 		t.Fatal("new server is marked as installed")
 	}
-	if err := svc.markAgentInstalled(server); err != nil {
+	current := storedServer(t, svc, server.ID)
+	if err := svc.markAgentInstalled(&current); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := svc.store.Servers().Get(server.ID)

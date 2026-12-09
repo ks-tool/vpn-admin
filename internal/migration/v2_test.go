@@ -18,7 +18,10 @@ package migration_test
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,9 +31,24 @@ import (
 	"github.com/ks-tool/vpn-admin/internal/migration"
 	"github.com/ks-tool/vpn-admin/models"
 	"github.com/ks-tool/vpn-admin/storage/boltdb"
-	awgmodels "github.com/ks-tool/vpn-agent/v2/providers/awg/models"
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/crypto/curve25519"
 )
+
+// testKey is a WireGuard key as a v1 fixture carries it.
+type testKey [32]byte
+
+func (k testKey) String() string {
+	return base64.StdEncoding.EncodeToString(k[:])
+}
+
+func (k testKey) PublicKey() testKey {
+	public, err := curve25519.X25519(k[:], curve25519.Basepoint)
+	if err != nil {
+		panic(err)
+	}
+	return testKey(public)
+}
 
 type fixture struct {
 	serverA uuid.UUID
@@ -39,7 +57,7 @@ type fixture struct {
 	ifaceB  uuid.UUID
 	tunnel  uuid.UUID
 	user    uuid.UUID
-	peerKey awgmodels.Key
+	peerKey testKey
 }
 
 func TestV2MigratesCompleteInventoryWithoutLegacyBuckets(t *testing.T) {
@@ -241,16 +259,27 @@ func binaryID(id uuid.UUID) []byte {
 	return value[:]
 }
 
-func mustKey(t *testing.T) awgmodels.Key {
+func mustKey(t *testing.T) testKey {
 	t.Helper()
-	key, err := awgmodels.GeneratePrivateKey()
-	if err != nil {
+	var key testKey
+	if _, err := rand.Read(key[:]); err != nil {
 		t.Fatal(err)
 	}
 	return key
 }
 
-func keyString(key awgmodels.Key) string {
+func parseKey(value string) (testKey, error) {
+	raw, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return testKey{}, err
+	}
+	if len(raw) != len(testKey{}) {
+		return testKey{}, errors.New("invalid key length")
+	}
+	return testKey(raw), nil
+}
+
+func keyString(key testKey) string {
 	return key.String()
 }
 
@@ -605,13 +634,13 @@ func TestV2MigratesTunnelPeerWithStableResourceNameAndPSK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var remoteKey awgmodels.Key
+	var remoteKey testKey
 	if err := raw.Update(func(tx *bolt.Tx) error {
 		var remote map[string]any
 		if err := json.Unmarshal(tx.Bucket([]byte("interfaces")).Get(binaryID(data.ifaceB)), &remote); err != nil {
 			return err
 		}
-		privateKey, err := awgmodels.ParseKey(remote["pk"].(string))
+		privateKey, err := parseKey(remote["pk"].(string))
 		if err != nil {
 			return err
 		}

@@ -19,6 +19,8 @@
 package migration
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,9 +34,9 @@ import (
 	"uuid"
 
 	"github.com/ks-tool/vpn-admin/models"
-	awgmodels "github.com/ks-tool/vpn-agent/v2/providers/awg/models"
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/crypto/curve25519"
 )
 
 const targetSchemaVersion = 2
@@ -68,18 +70,117 @@ type v1Server struct {
 	Interfaces []uuid.UUID       `json:"interfaces"`
 }
 
+// v1Key is a WireGuard key as awg-admin v1 stored it: 32 bytes, encoded as
+// JSON bytes and named in base64. The migrator only needs the public key of a
+// private one, which is plain X25519 and no provider's business.
+type v1Key [32]byte
+
+func (k *v1Key) UnmarshalJSON(data []byte) error {
+	var raw []byte
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	if len(raw) != len(k) {
+		return errors.New("invalid key length")
+	}
+	copy(k[:], raw)
+	return nil
+}
+
+func (k v1Key) String() string {
+	return base64.StdEncoding.EncodeToString(k[:])
+}
+
+// PublicKey derives the key a peer is known by from a private one.
+func (k v1Key) PublicKey() v1Key {
+	public, err := curve25519.X25519(k[:], curve25519.Basepoint)
+	if err != nil {
+		panic("curve25519.X25519 with a 32-byte key: " + err.Error())
+	}
+	return v1Key(public)
+}
+
+func generateV1Key() (v1Key, error) {
+	var key v1Key
+	if _, err := rand.Read(key[:]); err != nil {
+		return v1Key{}, err
+	}
+	return key, nil
+}
+
+func parseV1Key(value string) (v1Key, error) {
+	raw, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return v1Key{}, err
+	}
+	if len(raw) != 32 {
+		return v1Key{}, errors.New("invalid key length")
+	}
+	var key v1Key
+	copy(key[:], raw)
+	return key, nil
+}
+
+// v1InterfaceConfig and v1InterfacePeer are the records of an awg-admin v1
+// interface. They are the migrator's input contract and are kept whole, so
+// every setting a tunnel was migrated with reaches its v2 spec.
+type v1InterfaceConfig struct {
+	Interface    string            `json:"iface"`
+	PrivateKey   v1Key             `json:"pk"`
+	ListenPort   uint16            `json:"listen"`
+	Address      string            `json:"addr"`
+	MTU          int               `json:"mtu,omitempty"`
+	DNS          []string          `json:"dns,omitempty"`
+	Disabled     bool              `json:"disabled,omitempty"`
+	Table        int               `json:"table,omitempty"`
+	FirewallMark *int              `json:"fwMark,omitempty"`
+	PreUp        []string          `json:"preUp,omitempty"`
+	PostUp       []string          `json:"postUp,omitempty"`
+	PreDown      []string          `json:"preDown,omitempty"`
+	PostDown     []string          `json:"postDown,omitempty"`
+	Peers        []v1InterfacePeer `json:"peers,omitempty"`
+	Jc           *int              `json:"jc,omitempty"`
+	Jmin         *int              `json:"jmin,omitempty"`
+	Jmax         *int              `json:"jmax,omitempty"`
+	S1           *int              `json:"s1,omitempty"`
+	S2           *int              `json:"s2,omitempty"`
+	S3           *int              `json:"s3,omitempty"`
+	S4           *int              `json:"s4,omitempty"`
+	H1           *string           `json:"h1,omitempty"`
+	H2           *string           `json:"h2,omitempty"`
+	H3           *string           `json:"h3,omitempty"`
+	H4           *string           `json:"h4,omitempty"`
+	I1           *string           `json:"i1,omitempty"`
+	I2           *string           `json:"i2,omitempty"`
+	I3           *string           `json:"i3,omitempty"`
+	I4           *string           `json:"i4,omitempty"`
+	I5           *string           `json:"i5,omitempty"`
+}
+
+type v1InterfacePeer struct {
+	Key               v1Key         `json:"key"`
+	PresharedKey      *v1Key        `json:"psk,omitempty"`
+	AllowedIPs        []string      `json:"ips"`
+	Endpoint          string        `json:"endpoint,omitempty"`
+	Disabled          bool          `json:"disabled,omitempty"`
+	KeepaliveInterval time.Duration `json:"keepalive"`
+}
+
 type v1Interface struct {
-	ID                        uuid.UUID `json:"id"`
-	awgmodels.InterfaceConfig `json:",inline"`
-	Tunnel                    *uuid.UUID `json:"tunnel"`
+	ID uuid.UUID `json:"id"`
+	v1InterfaceConfig
+	Tunnel *uuid.UUID `json:"tunnel"`
 }
 
 type v1Peer struct {
-	Name        string        `json:"name"`
-	PrivateKey  awgmodels.Key `json:"pk"`
-	InterfaceID uuid.UUID     `json:"interface"`
-	Disabled    bool          `json:"disabled"`
-	DNS         []string      `json:"dns"`
+	Name        string    `json:"name"`
+	PrivateKey  v1Key     `json:"pk"`
+	InterfaceID uuid.UUID `json:"interface"`
+	Disabled    bool      `json:"disabled"`
+	DNS         []string  `json:"dns"`
 }
 
 type v1User struct {
@@ -350,7 +451,7 @@ func migrateSnapshot(source, target *bolt.Tx, warnings *[]MigrationWarning) erro
 }
 
 func migrateInterface(server models.Server, iface v1Interface) (models.Resource, models.ResourceSecret, error) {
-	data, err := json.Marshal(iface.InterfaceConfig)
+	data, err := json.Marshal(iface.v1InterfaceConfig)
 	if err != nil {
 		return models.Resource{}, models.ResourceSecret{}, err
 	}
@@ -379,7 +480,7 @@ func migrateInterface(server models.Server, iface v1Interface) (models.Resource,
 
 func migrateUserPeer(user v1User, peer v1Peer, iface v1Interface, server models.Server) (models.Resource, models.ResourceSecret, error) {
 	publicKey := keyString(peer.PrivateKey.PublicKey())
-	var configured *awgmodels.InterfacePeer
+	var configured *v1InterfacePeer
 	for index := range iface.Peers {
 		if iface.Peers[index].Key.String() == publicKey {
 			configured = &iface.Peers[index]
@@ -456,7 +557,7 @@ func migrateEmbeddedPeers(source, target *bolt.Tx, data inventory) error {
 	return nil
 }
 
-func newPeerResource(id uuid.UUID, server models.Server, values map[string]any, privateKey string, presharedKey *awgmodels.Key) (models.Resource, models.ResourceSecret, error) {
+func newPeerResource(id uuid.UUID, server models.Server, values map[string]any, privateKey string, presharedKey *v1Key) (models.Resource, models.ResourceSecret, error) {
 	spec, err := json.Marshal(values)
 	if err != nil {
 		return models.Resource{}, models.ResourceSecret{}, err
@@ -651,7 +752,7 @@ func binaryID(id uuid.UUID) []byte {
 	return value[:]
 }
 
-func keyString(key awgmodels.Key) string {
+func keyString(key v1Key) string {
 	return key.String()
 }
 

@@ -23,6 +23,7 @@ import {SSHPassphraseRequiredError} from '@/services/sshErrors';
 import {SSHPassphraseModal} from '@/components/server/SSHPassphraseModal';
 import {Container} from '@/components/common/Container';
 import {ResourceManager} from '@/components/resources/ResourceManager';
+import {HostKeyNotice} from '@/components/server/HostKeyNotice';
 import {ServerFormFields} from '@/components/server/ServerFormFields';
 import {buttons} from '@/components/common/controls';
 import {authTypeForServer, formDataToServerInput, serverToFormData, useServerForm, type AuthType} from '@/hooks/useServerForm';
@@ -111,14 +112,24 @@ export default function ServerDetail({serverId, section, onChanged}: ServerDetai
                             authType={authType}
                             onAuthTypeChange={setAuthType}
                             serverId={server.id}
-                            hasStoredKey={Boolean(server.ssh.keyData)}
-                            hasTLSCertificates={Boolean(server.agent.tls?.ca?.cert)}
+                            hasStoredKey={Boolean(server.ssh.hasKeyData)}
+                            hasTLSCertificates={Boolean(server.agent.tlsConfigured)}
                             onCertificatesGenerated={async () => {
                                 toast.success(t('servers.certificatesGenerated'));
                                 await refreshData();
                                 onChanged();
                             }}
                         />
+                        <div className="mt-4">
+                            <HostKeyNotice
+                                serverId={server.id}
+                                fingerprint={server.ssh.hostKeyFingerprint}
+                                onChanged={async () => {
+                                    await refreshData();
+                                    onChanged();
+                                }}
+                            />
+                        </div>
                         <div className="flex gap-3 pt-6">
                             <button type="button" onClick={() => void handleSave()} disabled={isLoading} className={buttons.primary}>
                                 {isLoading ? `${t('common.saving')}...` : t('common.save')}

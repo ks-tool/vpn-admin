@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,6 +137,30 @@ func (s Sudo) stdinPrefix() []byte {
 	return nil
 }
 
+// sshHostKeyMarker is the cross-transport sentinel for HostKeyMismatchError,
+// matched verbatim by the frontend — exactly like sshPassphraseMarker (see
+// that constant's doc).
+const sshHostKeyMarker = "SSH_HOST_KEY_MISMATCH"
+
+// HostKeyMismatchError means a server presented another host key than the one
+// pinned on its first connection, and so was not connected to: either its key
+// was replaced, or something stands between vpn-admin and the server.
+// Connecting again takes an explicit decision to trust the new key (see
+// service.Service.TrustServerHostKey), made after checking the fingerprints.
+type HostKeyMismatchError struct {
+	Addr string
+	// Expected and Presented are the two host keys' SHA256: fingerprints;
+	// PresentedKey is the key the server presented, in authorized_keys form.
+	Expected     string
+	Presented    string
+	PresentedKey string
+}
+
+func (e *HostKeyMismatchError) Error() string {
+	return fmt.Sprintf("%s: %s presented host key %s, but the key recorded on its first connection was %s",
+		sshHostKeyMarker, e.Addr, e.Presented, e.Expected)
+}
+
 // Dial opens an SSH connection to the server using its stored SSH config.
 // cfg.Key is a path to a private key file on the machine running vpn-admin
 // (see models.SSHConfig), not the key body itself; cfg.KeyData, if set, is
@@ -144,12 +169,23 @@ func (s Sudo) stdinPrefix() []byte {
 // passphrase-protected — pass "" when none is cached yet; a
 // *PassphraseRequiredError is returned if one turns out to be needed.
 //
-// Host key verification is intentionally not performed (InsecureIgnoreHostKey):
-// these are servers the operator just typed an address for, with no
-// pre-shared known_hosts entry, mirroring how most lightweight server
-// management tools behave on first connect.
+// The server has to present the host key pinned in cfg.HostKey; one
+// presenting another key is refused with a *HostKeyMismatchError. A server
+// that may not have its key pinned yet is dialed with DialTrusted.
 func Dial(cfg models.SSHConfig, passphrase string) (*ssh.Client, error) {
+	return DialTrusted(cfg, passphrase, nil)
+}
+
+// DialTrusted is Dial for a server that may not have its host key pinned yet
+// (cfg.HostKey empty): the first connection then trusts whatever key the
+// server presents and hands it to trust, in authorized_keys form, for the
+// caller to store as the pin. trust may be nil.
+func DialTrusted(cfg models.SSHConfig, passphrase string, trust func(key string)) (*ssh.Client, error) {
 	auth, err := authMethod(cfg, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	verify, algorithms, err := hostKeyVerifier(cfg.HostKey, trust)
 	if err != nil {
 		return nil, err
 	}
@@ -164,10 +200,11 @@ func Dial(cfg models.SSHConfig, passphrase string) (*ssh.Client, error) {
 	}
 
 	clientCfg := &ssh.ClientConfig{
-		User:            user,
-		Auth:            []ssh.AuthMethod{auth},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // see doc comment
-		Timeout:         dialTimeout,
+		User:              user,
+		Auth:              []ssh.AuthMethod{auth},
+		HostKeyCallback:   verify,
+		HostKeyAlgorithms: algorithms,
+		Timeout:           dialTimeout,
 	}
 
 	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", port))
@@ -205,6 +242,75 @@ func Dial(cfg models.SSHConfig, passphrase string) (*ssh.Client, error) {
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return ssh.NewClient(sshConn, chans, reqs), nil
+}
+
+// hostKeyVerifier returns the callback that checks the server's host key
+// against pinned — or, with nothing pinned yet, hands the presented key to
+// trust — and the host key algorithms to offer. With a pin they put the
+// pinned key's own algorithm first, so a server holding several host keys
+// (one per algorithm, as OpenSSH hosts usually do) answers with the pinned
+// one rather than with the client's favourite. Without a pin the library's
+// defaults apply (algorithms nil).
+func hostKeyVerifier(pinned string, trust func(key string)) (verify ssh.HostKeyCallback, algorithms []string, err error) {
+	if len(pinned) == 0 {
+		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			if trust != nil {
+				trust(authorizedKey(key))
+			}
+			return nil
+		}, nil, nil
+	}
+	expected, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pinned))
+	if err != nil {
+		return nil, nil, fmt.Errorf("pinned host key: %w", err)
+	}
+	return func(address string, _ net.Addr, key ssh.PublicKey) error {
+		if bytes.Equal(key.Marshal(), expected.Marshal()) {
+			return nil
+		}
+		return &HostKeyMismatchError{
+			Addr:         address,
+			Expected:     ssh.FingerprintSHA256(expected),
+			Presented:    ssh.FingerprintSHA256(key),
+			PresentedKey: authorizedKey(key),
+		}
+	}, hostKeyAlgorithms(expected), nil
+}
+
+// authorizedKey is key in authorized_keys form, as a host key is pinned and
+// shown: "ssh-ed25519 AAAA…", without the trailing newline.
+func authorizedKey(key ssh.PublicKey) string {
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+}
+
+// defaultHostKeyAlgorithms is the order crypto/ssh offers host key
+// algorithms in when told nothing.
+var defaultHostKeyAlgorithms = []string{
+	ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256,
+	ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
+}
+
+// hostKeyAlgorithms lists the host key algorithms to offer with key pinned:
+// the ones signed by a key of the same type, then the defaults.
+func hostKeyAlgorithms(key ssh.PublicKey) []string {
+	var own []string
+	switch key.Type() {
+	case ssh.KeyAlgoRSA:
+		own = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+		own = []string{key.Type()}
+	default:
+		return nil
+	}
+	algorithms := make([]string, 0, len(own)+len(defaultHostKeyAlgorithms))
+	for _, group := range [][]string{own, defaultHostKeyAlgorithms} {
+		for _, algorithm := range group {
+			if !slices.Contains(algorithms, algorithm) {
+				algorithms = append(algorithms, algorithm)
+			}
+		}
+	}
+	return algorithms
 }
 
 func authMethod(cfg models.SSHConfig, passphrase string) (ssh.AuthMethod, error) {

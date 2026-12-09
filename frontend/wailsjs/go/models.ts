@@ -101,7 +101,6 @@ export namespace models {
 	    tls?: AgentTLS;
 	    installed?: boolean;
 	    monitoringDisabled?: boolean;
-	    profilingEnabled?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Agent(source);
@@ -113,7 +112,6 @@ export namespace models {
 	        this.tls = this.convertValues(source["tls"], AgentTLS);
 	        this.installed = source["installed"];
 	        this.monitoringDisabled = source["monitoringDisabled"];
-	        this.profilingEnabled = source["profilingEnabled"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -207,7 +205,6 @@ export namespace models {
 	    name: string;
 	    version: string;
 	    arch: string;
-	    userspace: boolean;
 	    url: string;
 	    size: number;
 	    publishedAt: string;
@@ -221,7 +218,6 @@ export namespace models {
 	        this.name = source["name"];
 	        this.version = source["version"];
 	        this.arch = source["arch"];
-	        this.userspace = source["userspace"];
 	        this.url = source["url"];
 	        this.size = source["size"];
 	        this.publishedAt = source["publishedAt"];
@@ -234,7 +230,6 @@ export namespace models {
 	    path?: string;
 	    cacheLocally?: boolean;
 	    image?: string;
-	    userspace?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AgentSource(source);
@@ -248,10 +243,27 @@ export namespace models {
 	        this.path = source["path"];
 	        this.cacheLocally = source["cacheLocally"];
 	        this.image = source["image"];
-	        this.userspace = source["userspace"];
 	    }
 	}
 	
+	export class AgentView {
+	    addr: string;
+	    installed?: boolean;
+	    tlsConfigured?: boolean;
+	    monitoringDisabled?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.addr = source["addr"];
+	        this.installed = source["installed"];
+	        this.tlsConfigured = source["tlsConfigured"];
+	        this.monitoringDisabled = source["monitoringDisabled"];
+	    }
+	}
 	
 	export class Condition {
 	    type: string;
@@ -333,181 +345,6 @@ export namespace models {
 	        this.interfaceKinds = source["interfaceKinds"];
 	        this.arch = source["arch"];
 	    }
-	}
-	export class PeerHistoryPoint {
-	    // Go type: time
-	    timestamp: any;
-	    rx: number;
-	    tx: number;
-	    // Go type: time
-	    lastHandshake: any;
-	
-	    static createFrom(source: any = {}) {
-	        return new PeerHistoryPoint(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.timestamp = this.convertValues(source["timestamp"], null);
-	        this.rx = source["rx"];
-	        this.tx = source["tx"];
-	        this.lastHandshake = this.convertValues(source["lastHandshake"], null);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class PeerHistory {
-	    publicKey: string;
-	    points: PeerHistoryPoint[];
-	
-	    static createFrom(source: any = {}) {
-	        return new PeerHistory(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.publicKey = source["publicKey"];
-	        this.points = this.convertValues(source["points"], PeerHistoryPoint);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class InterfaceHistory {
-	    interface: string;
-	    peers: PeerHistory[];
-	
-	    static createFrom(source: any = {}) {
-	        return new InterfaceHistory(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.interface = source["interface"];
-	        this.peers = this.convertValues(source["peers"], PeerHistory);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class PeerSnapshot {
-	    publicKey: string;
-	    rx: number;
-	    tx: number;
-	    // Go type: time
-	    lastHandshake: any;
-	    probeAddress?: string;
-	    latencyP95Ms?: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new PeerSnapshot(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.publicKey = source["publicKey"];
-	        this.rx = source["rx"];
-	        this.tx = source["tx"];
-	        this.lastHandshake = this.convertValues(source["lastHandshake"], null);
-	        this.probeAddress = source["probeAddress"];
-	        this.latencyP95Ms = source["latencyP95Ms"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class InterfaceSnapshot {
-	    interface: string;
-	    peers: PeerSnapshot[];
-	
-	    static createFrom(source: any = {}) {
-	        return new InterfaceSnapshot(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.interface = source["interface"];
-	        this.peers = this.convertValues(source["peers"], PeerSnapshot);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
 	}
 	export class LinkStatus {
 	    observedGeneration: number;
@@ -783,8 +620,129 @@ export namespace models {
 	        this.y = source["y"];
 	    }
 	}
+	export class PeerMetrics {
+	    peer?: string;
+	    link?: string;
+	    name?: string;
+	    key?: string;
+	    rx: number;
+	    tx: number;
+	    // Go type: time
+	    lastSeen: any;
+	    online: boolean;
+	    latencyP95Ms?: number;
 	
+	    static createFrom(source: any = {}) {
+	        return new PeerMetrics(source);
+	    }
 	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.peer = source["peer"];
+	        this.link = source["link"];
+	        this.name = source["name"];
+	        this.key = source["key"];
+	        this.rx = source["rx"];
+	        this.tx = source["tx"];
+	        this.lastSeen = this.convertValues(source["lastSeen"], null);
+	        this.online = source["online"];
+	        this.latencyP95Ms = source["latencyP95Ms"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class PeerMetricsPoint {
+	    // Go type: time
+	    timestamp: any;
+	    rx: number;
+	    tx: number;
+	    // Go type: time
+	    lastSeen: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new PeerMetricsPoint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.timestamp = this.convertValues(source["timestamp"], null);
+	        this.rx = source["rx"];
+	        this.tx = source["tx"];
+	        this.lastSeen = this.convertValues(source["lastSeen"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class PeerMetricsHistory {
+	    peer?: string;
+	    link?: string;
+	    name?: string;
+	    key?: string;
+	    points: PeerMetricsPoint[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PeerMetricsHistory(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.peer = source["peer"];
+	        this.link = source["link"];
+	        this.name = source["name"];
+	        this.key = source["key"];
+	        this.points = this.convertValues(source["points"], PeerMetricsPoint);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	
 	
 	
@@ -926,65 +884,46 @@ export namespace models {
 		}
 	}
 	
-	
-	export class SSHConfig {
-	    host: string;
-	    port?: number;
-	    user?: string;
-	    key?: string;
-	    keyData?: string;
-	    password?: string;
+	export class ResourceMetrics {
+	    peers: PeerMetrics[];
 	
 	    static createFrom(source: any = {}) {
-	        return new SSHConfig(source);
+	        return new ResourceMetrics(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.host = source["host"];
-	        this.port = source["port"];
-	        this.user = source["user"];
-	        this.key = source["key"];
-	        this.keyData = source["keyData"];
-	        this.password = source["password"];
+	        this.peers = this.convertValues(source["peers"], PeerMetrics);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
-	export class ServerInfo {
-	    description?: string;
-	    location?: string;
-	    tags?: string[];
+	export class ResourceMetricsHistory {
+	    peers: PeerMetricsHistory[];
 	
 	    static createFrom(source: any = {}) {
-	        return new ServerInfo(source);
+	        return new ResourceMetricsHistory(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.description = source["description"];
-	        this.location = source["location"];
-	        this.tags = source["tags"];
-	    }
-	}
-	export class Server {
-	    id: number[];
-	    name: string;
-	    info: ServerInfo;
-	    ssh: SSHConfig;
-	    agent: Agent;
-	    unmanaged?: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new Server(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.info = this.convertValues(source["info"], ServerInfo);
-	        this.ssh = this.convertValues(source["ssh"], SSHConfig);
-	        this.agent = this.convertValues(source["agent"], Agent);
-	        this.unmanaged = source["unmanaged"];
+	        this.peers = this.convertValues(source["peers"], PeerMetricsHistory);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -1006,6 +945,112 @@ export namespace models {
 		}
 	}
 	
+	export class SSHConfig {
+	    host: string;
+	    port?: number;
+	    user?: string;
+	    key?: string;
+	    keyData?: string;
+	    password?: string;
+	    hostKey?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.user = source["user"];
+	        this.key = source["key"];
+	        this.keyData = source["keyData"];
+	        this.password = source["password"];
+	        this.hostKey = source["hostKey"];
+	    }
+	}
+	export class SSHView {
+	    host: string;
+	    port?: number;
+	    user?: string;
+	    key?: string;
+	    hasKeyData?: boolean;
+	    hasPassword?: boolean;
+	    hostKey?: string;
+	    hostKeyFingerprint?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.user = source["user"];
+	        this.key = source["key"];
+	        this.hasKeyData = source["hasKeyData"];
+	        this.hasPassword = source["hasPassword"];
+	        this.hostKey = source["hostKey"];
+	        this.hostKeyFingerprint = source["hostKeyFingerprint"];
+	    }
+	}
+	export class ServerInfo {
+	    description?: string;
+	    location?: string;
+	    tags?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ServerInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.description = source["description"];
+	        this.location = source["location"];
+	        this.tags = source["tags"];
+	    }
+	}
+	export class ServerView {
+	    id: number[];
+	    name: string;
+	    info: ServerInfo;
+	    ssh: SSHView;
+	    agent: AgentView;
+	    unmanaged?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ServerView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.info = this.convertValues(source["info"], ServerInfo);
+	        this.ssh = this.convertValues(source["ssh"], SSHView);
+	        this.agent = this.convertValues(source["agent"], AgentView);
+	        this.unmanaged = source["unmanaged"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class SystemHistoryPoint {
 	    // Go type: time
 	    timestamp: any;
@@ -1243,20 +1288,6 @@ export namespace service {
 	        this.address = source["address"];
 	    }
 	}
-	export class ProfileDump {
-	    filename: string;
-	    data: number[];
-	
-	    static createFrom(source: any = {}) {
-	        return new ProfileDump(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.filename = source["filename"];
-	        this.data = source["data"];
-	    }
-	}
 	export class ProviderClientConfig {
 	    text: string;
 	    qrCode: string;
@@ -1280,6 +1311,7 @@ export namespace service {
 	    Info: models.ServerInfo;
 	    SSH: models.SSHConfig;
 	    Agent: models.Agent;
+	    agentTls?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ServerInput(source);
@@ -1291,6 +1323,7 @@ export namespace service {
 	        this.Info = this.convertValues(source["Info"], models.ServerInfo);
 	        this.SSH = this.convertValues(source["SSH"], models.SSHConfig);
 	        this.Agent = this.convertValues(source["Agent"], models.Agent);
+	        this.agentTls = source["agentTls"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

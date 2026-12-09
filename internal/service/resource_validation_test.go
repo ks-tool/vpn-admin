@@ -66,17 +66,33 @@ func TestGenericInterfaceValidationDoesNotReadAWGFields(t *testing.T) {
 	}
 }
 
-func TestTopologyInterfaceSpecIncludesListenPort(t *testing.T) {
-	definition := models.ResourceDefinition{SpecSchema: json.RawMessage(`{"type":"object","properties":{"iface":{"type":"string"},"addr":{"type":"string"},"listen":{"type":"integer"}}}`)}
-	raw, err := interfaceSpec(definition, NetworkInterfaceInput{Name: "awg0", Address: "10.0.0.1/24"}, nil)
-	if err != nil {
-		t.Fatal(err)
+// A field the topology dialog does not ask for takes the default the
+// provider's schema declares, and nothing else: the admin knows no port.
+func TestTopologyInterfaceSpecStartsFromSchemaDefaults(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		schema string
+		want   string
+	}{
+		{"declared default", `{"type":"object","properties":{"iface":{"type":"string"},"addr":{"type":"string"},"listen":{"type":"integer","default":51820}}}`, `{"addr":"10.0.0.1/24","iface":"awg0","listen":51820}`},
+		{"no default", `{"type":"object","properties":{"name":{"type":"string"},"listen":{"type":"string"},"port":{"type":"integer"}}}`, `{"name":"awg0"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			definition := models.ResourceDefinition{SpecSchema: json.RawMessage(test.schema)}
+			raw, err := interfaceSpec(definition, NetworkInterfaceInput{Name: "awg0", Address: "10.0.0.1/24"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != test.want {
+				t.Fatalf("spec = %s, want %s", raw, test.want)
+			}
+		})
 	}
-	var spec struct {
-		Listen *uint16 `json:"listen"`
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil || spec.Listen == nil || *spec.Listen != 51820 {
-		t.Fatalf("listen port is missing: %s, %v", raw, err)
+	definition := models.ResourceDefinition{SpecSchema: json.RawMessage(`{"type":"object","properties":{"iface":{"type":"string"},"addr":{"type":"string"},"listen":{"type":"integer","default":51820}}}`)}
+	// An edit leaves what the resource already has alone.
+	raw, err := interfaceSpec(definition, NetworkInterfaceInput{Name: "awg0", Address: "10.0.0.2/24"}, json.RawMessage(`{"iface":"awg0","addr":"10.0.0.1/24"}`))
+	if err != nil || string(raw) != `{"addr":"10.0.0.2/24","iface":"awg0"}` {
+		t.Fatalf("edit = %s, %v", raw, err)
 	}
 }
 

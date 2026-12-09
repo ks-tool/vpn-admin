@@ -56,7 +56,6 @@ func (s *Service) syncServer(serverID string) error {
 		}
 	}
 	s.syncMonitoringState(id)
-	s.syncProfilingState(id)
 	return nil
 }
 

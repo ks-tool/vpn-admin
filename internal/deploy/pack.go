@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,11 +32,12 @@ import (
 	"github.com/horchestra/pack/pkg/plan"
 	"github.com/horchestra/pack/pkg/render"
 	"github.com/horchestra/pack/sdk"
-	"github.com/horchestra/pack/sdk/packschema"
 	"github.com/ks-tool/vpn-admin/internal/config"
 	"github.com/ks-tool/vpn-admin/models"
 	vpnagentpack "github.com/ks-tool/vpn-admin/pack/vpn-agent"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 const (
@@ -54,44 +56,8 @@ type packRelease struct {
 	pack        sdk.Pack
 	values      map[string]any
 	credentials []render.Credential
-	firewall    []string
 	registry    models.Registry
 	force       bool
-}
-
-type firewallPack struct{}
-
-func (*firewallPack) SetDefaults() {}
-
-func (*firewallPack) Meta() sdk.Meta {
-	return sdk.Meta{Name: "vpn-firewall", Version: "1.0.0", Description: "VPN input interfaces", License: "Apache-2.0"}
-}
-
-func (*firewallPack) PackRoot() packschema.Root {
-	return packschema.Root{Packages: map[string]packschema.OSInstall{
-		"debian": {},
-		"rhel":   {},
-	}}
-}
-
-// SyncFirewall accepts traffic on the current VPN interfaces without
-// reinstalling the provider or restarting the agent. The host target keeps rules additive.
-func SyncFirewall(ctx context.Context, srv models.Server, interfaceNames []string, passphrase, sudoPassword string) error {
-	rules := packFirewallRules(interfaceNames)
-	if len(rules) == 0 {
-		return nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	item := packRelease{
-		name: "VPN firewall", step: "firewall", pack: &firewallPack{}, values: map[string]any{}, firewall: rules,
-	}
-	if err := applyPack(ctx, srv, item, passphrase, sudoPassword, config.AdminCachePath(home)); err != nil {
-		return fmt.Errorf("update VPN firewall: %w", err)
-	}
-	return nil
 }
 
 // ToPack installs only the agent. Providers are deployed separately through
@@ -148,6 +114,9 @@ func applyPack(ctx context.Context, srv models.Server, item packRelease, passphr
 	}
 	if len(srv.SSH.User) > 0 && srv.SSH.User != "root" && len(sudoPassword) > 0 {
 		return fmt.Errorf("pack host target requires passwordless sudo for a non-root SSH user")
+	}
+	if len(srv.SSH.HostKey) == 0 {
+		return fmt.Errorf("the server's host key is not pinned yet, connect to the server once before deploying to it")
 	}
 	ctx, cancel := context.WithTimeout(ctx, packApplyTimeout)
 	defer cancel()
@@ -218,10 +187,17 @@ func applyPack(ctx context.Context, srv models.Server, item packRelease, passphr
 	if err := writePackJSON(filepath.Join(dir, "values.yaml"), map[string]any{"values": values}); err != nil {
 		return err
 	}
+	// The target opens its own SSH connections: it gets the server's pinned host
+	// key as a known_hosts file and refuses the server if it presents another
+	// one, exactly like the connections vpn-admin makes itself.
+	knownHosts := filepath.Join(dir, "known_hosts")
+	if err := writeKnownHosts(knownHosts, srv.SSH); err != nil {
+		return err
+	}
 	host := map[string]any{
-		"host":     srv.SSH.Host,
-		"user":     srv.SSH.User,
-		"insecure": true,
+		"host":       srv.SSH.Host,
+		"user":       srv.SSH.User,
+		"knownhosts": knownHosts,
 	}
 	if srv.SSH.Port != 0 {
 		host["port"] = strconv.FormatUint(uint64(srv.SSH.Port), 10)
@@ -236,9 +212,6 @@ func applyPack(ctx context.Context, srv models.Server, item packRelease, passphr
 		host["identity"] = srv.SSH.Key
 	}
 	placement := map[string]any{"hosts": []string{"server"}, "packages": []string{}}
-	if len(item.firewall) > 0 {
-		placement["firewall"] = item.firewall
-	}
 	env := map[string]any{
 		"target":        packTargetName,
 		"history_count": 3,
@@ -294,17 +267,19 @@ func applyPack(ctx context.Context, srv models.Server, item packRelease, passphr
 	return embeddedPackApply(ctx, options)
 }
 
-func packFirewallRules(interfaceNames []string) []string {
-	seen := map[string]bool{}
-	rules := make([]string, 0, len(interfaceNames))
-	for _, name := range interfaceNames {
-		if len(name) == 0 || seen[name] {
-			continue
-		}
-		seen[name] = true
-		rules = append(rules, "i:"+name)
+// writeKnownHosts writes sshCfg's pinned host key as a known_hosts file for
+// the pack host target, under the host:port the target dials.
+func writeKnownHosts(path string, sshCfg models.SSHConfig) error {
+	public, _, _, _, err := ssh.ParseAuthorizedKey([]byte(sshCfg.HostKey))
+	if err != nil {
+		return fmt.Errorf("pinned host key: %w", err)
 	}
-	return rules
+	port := sshCfg.Port
+	if port == 0 {
+		port = 22
+	}
+	address := knownhosts.Normalize(net.JoinHostPort(sshCfg.Host, strconv.FormatUint(uint64(port), 10)))
+	return os.WriteFile(path, []byte(address+" "+strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))+"\n"), 0o600)
 }
 
 func packArtifactURL(artifact, binary string) (string, string, error) {

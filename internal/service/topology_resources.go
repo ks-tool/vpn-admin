@@ -199,11 +199,33 @@ func interfaceSpec(definition models.ResourceDefinition, in NetworkInterfaceInpu
 		}
 	}
 	if len(current) == 0 {
-		if _, ok := schema.Properties["listen"]; ok {
-			spec["listen"] = 51820
+		// The dialog asks for a name and an address only. Every other field
+		// starts at the default the provider's schema names for it.
+		for field, property := range schema.Properties {
+			if _, set := spec[field]; set {
+				continue
+			}
+			if value, ok := schemaDefault(property); ok {
+				spec[field] = value
+			}
 		}
 	}
 	return json.Marshal(spec)
+}
+
+// schemaDefault reports the default a JSON schema property declares.
+func schemaDefault(property json.RawMessage) (any, bool) {
+	var definition struct {
+		Default json.RawMessage `json:"default"`
+	}
+	if json.Unmarshal(property, &definition) != nil || len(definition.Default) == 0 {
+		return nil, false
+	}
+	var value any
+	if json.Unmarshal(definition.Default, &value) != nil {
+		return nil, false
+	}
+	return value, true
 }
 
 func (s *Service) deleteResourceInterface(serverID, ifaceID uuid.UUID) (bool, error) {

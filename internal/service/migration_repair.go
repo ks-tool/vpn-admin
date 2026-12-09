@@ -18,6 +18,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/ks-tool/vpn-admin/models"
@@ -36,24 +37,31 @@ func (s *Service) repairMigratedTunnelPeers(serverID string) error {
 		return err
 	}
 	duplicates := make([]models.Resource, 0)
+	providers := make(map[string]struct{})
 	for _, item := range local {
-		if item.Kind == "Peer" && providerFromAPIVersion(item.APIVersion) == "awg" && strings.HasPrefix(item.Name, "Imported peer-") {
+		if item.Kind == "Peer" && strings.HasPrefix(item.Name, "Imported peer-") {
 			duplicates = append(duplicates, item)
+			providers[providerFromAPIVersion(item.APIVersion)] = struct{}{}
 		}
 	}
 	if len(duplicates) == 0 {
 		return nil
 	}
-	remote, err := s.remoteProviderResources(serverID, "awg")
-	if err != nil {
-		return err
+	remote := make(map[string][]models.Resource)
+	for provider := range providers {
+		items, err := s.remoteProviderResources(serverID, provider)
+		if err != nil {
+			return err
+		}
+		remote[provider] = items
 	}
 	for _, duplicate := range duplicates {
+		provider := providerFromAPIVersion(duplicate.APIVersion)
 		identity, ok := decodeMigratedPeerIdentity(duplicate)
 		if !ok || len(identity.userRef) > 0 {
 			continue
 		}
-		canonical, ok := findRemoteTunnelPeer(remote, identity)
+		canonical, ok := findRemoteTunnelPeer(remote[provider], identity)
 		if !ok {
 			continue
 		}
@@ -65,8 +73,8 @@ func (s *Service) repairMigratedTunnelPeers(serverID string) error {
 		// Both resources name one live peer. Removing the duplicate takes that
 		// peer off the interface, so it goes first: the canonical peer's secret
 		// import right after reconciles the peer back on, with its key.
-		if err := s.DeleteProviderResource(serverID, "awg", duplicate.Kind, duplicate.Name); err != nil {
-			return err
+		if err := s.DeleteProviderResource(serverID, provider, duplicate.Kind, duplicate.Name); err != nil {
+			return fmt.Errorf("remove duplicate peer %q: %w", duplicate.Name, err)
 		}
 		if hasSecret {
 			moved := *secret
@@ -80,7 +88,7 @@ func (s *Service) repairMigratedTunnelPeers(serverID string) error {
 			return err
 		}
 		if hasSecret {
-			definition, err := s.GetProviderSchema(serverID, "awg")
+			definition, err := s.GetProviderSchema(serverID, provider)
 			if err != nil {
 				return err
 			}
@@ -106,7 +114,7 @@ func decodeMigratedPeerIdentity(item models.Resource) (migratedPeerIdentity, boo
 
 func findRemoteTunnelPeer(resources []models.Resource, identity migratedPeerIdentity) (models.Resource, bool) {
 	for _, item := range resources {
-		if item.Kind != "Peer" || providerFromAPIVersion(item.APIVersion) != "awg" || !strings.HasPrefix(item.Name, "tunnel-") {
+		if item.Kind != "Peer" || !strings.HasPrefix(item.Name, "tunnel-") {
 			continue
 		}
 		candidate, ok := decodeMigratedPeerIdentity(item)

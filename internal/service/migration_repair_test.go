@@ -68,12 +68,16 @@ func TestServerAdoptionMergesDuplicateMigratedTunnelPeer(t *testing.T) {
 	if _, err := svc.store.Resources(server.ID).Get(imported.ID); !storage.IsNotFound(err) {
 		t.Fatalf("duplicate imported peer remained in admin DB: %v", err)
 	}
-	secret, err := svc.store.Secrets().Get(tunnel.ID)
-	if err != nil || secret.PresharedKey != "tunnel-psk" {
-		t.Fatalf("tunnel PSK was not assigned to the canonical resource: %v", err)
-	}
 	if agent.actionCalls == 0 || !strings.Contains(string(agent.actionArguments), `"presharedKey":"tunnel-psk"`) {
 		t.Fatalf("tunnel PSK was not imported: calls=%d", agent.actionCalls)
+	}
+	// The canonical peer never waited for the secret, so the import was the
+	// whole transfer: the copy moved onto it is gone once the sync reads the
+	// agent's answer.
+	for _, id := range []string{imported.ID, tunnel.ID} {
+		if _, err := svc.store.Secrets().Get(id); !storage.IsNotFound(err) {
+			t.Fatalf("the admin still holds a copy of the imported PSK: %v", err)
+		}
 	}
 	// Both resources name one live peer: the duplicate has to go before the
 	// canonical peer's secret import, or that import brings the peer back only

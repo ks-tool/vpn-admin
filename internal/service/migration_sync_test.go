@@ -24,7 +24,6 @@ import (
 
 	"github.com/ks-tool/vpn-admin/models"
 	"github.com/ks-tool/vpn-admin/storage"
-	awgmodels "github.com/ks-tool/vpn-agent/v2/providers/awg/models"
 )
 
 // The agent re-encodes a spec it owns, a peer's published public key for one.
@@ -108,9 +107,10 @@ func TestDeletingMigratedTunnelRemovesItsPeers(t *testing.T) {
 		ID: uuid.New().String(), ServerID: serverA.ID.String(), APIVersion: api, Kind: "Interface", Name: "awg0", Generation: 1,
 		Spec: json.RawMessage(`{"iface":"awg0","addr":"10.0.0.1/24"}`), Status: models.ResourceStatus{ObservedGeneration: 1, Phase: models.ResourceReady, Provider: json.RawMessage(`{"publicKey":"` + publicA + `"}`)},
 	}
+	// The remote interface's key is known from the status its provider published.
 	interfaceB := models.Resource{
 		ID: uuid.New().String(), ServerID: serverB.ID.String(), APIVersion: api, Kind: "Interface", Name: "awg0", Generation: 1,
-		Spec: json.RawMessage(`{"iface":"awg0","addr":"10.0.0.1/24"}`), Status: ready,
+		Spec: json.RawMessage(`{"iface":"awg0","addr":"10.0.0.1/24"}`), Status: models.ResourceStatus{ObservedGeneration: 1, Phase: models.ResourceReady, Provider: json.RawMessage(`{"publicKey":"` + publicB + `"}`)},
 	}
 	tunnelPeerA := models.Resource{ID: uuid.New().String(), ServerID: serverA.ID.String(), APIVersion: api, Kind: "Peer", Name: "tunnel-" + interfaceA.ID, Generation: 1, Status: ready,
 		Spec: json.RawMessage(`{"name":"Tunnel peer","interfaceRef":"` + interfaceA.ID + `","publicKey":"` + publicB + `","allowedIPs":["0.0.0.0/0"]}`)}
@@ -176,11 +176,36 @@ func TestDeletingMigratedTunnelRemovesItsPeers(t *testing.T) {
 	}
 }
 
-func resourceTestKey(t *testing.T) awgmodels.Key {
-	t.Helper()
-	key, err := awgmodels.GeneratePrivateKey()
-	if err != nil {
+// The admin holds private keys only to hand them over during migration. It
+// never reads them back to learn a peer's key: a tunnel peer is found by the
+// key the agent published, or not at all.
+func TestTunnelPeersAreNotMatchedByTheStoredPrivateKey(t *testing.T) {
+	svc := newTestService(t)
+	serverA, agentA := newLinkTestServer(t, svc, "a")
+	serverB, agentB := newLinkTestServer(t, svc, "b")
+	agentA.awg, agentB.awg = true, true
+	const api = "awg.ks-tool.dev/v1"
+	key := resourceTestKey(t)
+	ready := models.ResourceStatus{ObservedGeneration: 1, Phase: models.ResourceReady}
+	interfaceA := models.Resource{ID: uuid.New().String(), ServerID: serverA.ID.String(), APIVersion: api, Kind: "Interface", Name: "awg0", Status: ready}
+	interfaceB := models.Resource{ID: uuid.New().String(), ServerID: serverB.ID.String(), APIVersion: api, Kind: "Interface", Name: "awg0", Status: ready}
+	tunnelPeer := models.Resource{ID: uuid.New().String(), ServerID: serverA.ID.String(), APIVersion: api, Kind: "Peer", Name: "tunnel-" + interfaceA.ID, Status: ready,
+		Spec: json.RawMessage(`{"name":"Tunnel peer","interfaceRef":"` + interfaceA.ID + `","publicKey":"` + key.public + `","allowedIPs":["0.0.0.0/0"]}`)}
+	for _, item := range []struct {
+		resource models.Resource
+		agent    *fakeAgentTLS
+	}{{interfaceA, agentA}, {tunnelPeer, agentA}, {interfaceB, agentB}} {
+		if err := svc.saveProviderResource(item.resource.ServerID, item.resource); err != nil {
+			t.Fatal(err)
+		}
+		item.agent.resources[item.resource.Kind+"/"+item.resource.Name] = item.resource
+	}
+	if err := svc.store.Secrets().Set(&models.ResourceSecret{ResourceID: interfaceB.ID, ServerID: serverB.ID.String(), PrivateKey: key.String()}); err != nil {
 		t.Fatal(err)
 	}
-	return key
+	endpoint := models.LinkEndpoint{ServerID: serverB.ID.String(), ResourceID: interfaceB.ID, APIVersion: api, Kind: "Interface", Name: "awg0"}
+	peers, err := svc.tunnelPeerResources(models.LinkEndpoint{ServerID: serverA.ID.String(), ResourceID: interfaceA.ID, APIVersion: api}, endpoint)
+	if err != nil || len(peers) != 0 {
+		t.Fatalf("a peer was matched through the stored private key: %+v, %v", peers, err)
+	}
 }

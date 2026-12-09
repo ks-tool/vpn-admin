@@ -89,7 +89,19 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
-	srv := &http.Server{Addr: addr, Handler: api.ContentSecurityPolicyMiddleware(api.CorsMiddleware(api.BasicAuthMiddleware(svc, sessions)(api.Serve(router))))}
+	// Only the origins listed in VPN_ADMIN_CORS_ORIGINS may call the API with
+	// their cookies; a deployment serves the SPA from the API's own origin
+	// and lists none.
+	origins := api.ParseCorsOrigins(config.Env("CORS_ORIGINS"))
+	if len(origins) > 0 {
+		log.Info().Strs("origins", origins).Msg("cross-origin requests are allowed from")
+	}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           api.ContentSecurityPolicyMiddleware(api.CorsMiddleware(api.BasicAuthMiddleware(svc, sessions)(api.Serve(router)), origins)),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
 
 	certFile := config.Env("TLS_CERT")
 	keyFile := config.Env("TLS_KEY")

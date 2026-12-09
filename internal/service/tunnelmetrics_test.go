@@ -17,27 +17,22 @@
 package service
 
 import (
-	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"testing"
 	"uuid"
 
+	"github.com/ks-tool/vpn-admin/internal/agentclient"
 	"github.com/ks-tool/vpn-admin/models"
-	awgmodels "github.com/ks-tool/vpn-agent/v2/providers/awg/models"
 )
 
-func TestGetTunnelMetricsMatchesDestinationPublicKey(t *testing.T) {
+// A tunnel's latency is the latency of the peer its provider reports under the
+// link's ID, whatever the provider or the key of the other side.
+func TestGetTunnelMetricsMatchesPeerByLink(t *testing.T) {
 	svc := newTestService(t)
 	sourceServer, sourceAgent := newLinkTestServer(t, svc, "a")
 	targetServer, _ := newLinkTestServer(t, svc, "b")
-	source := models.Resource{ID: uuid.New().String(), ServerID: sourceServer.ID.String(), APIVersion: "test/v1", Kind: "Interface", Name: "office", Spec: []byte(`{"iface":"awg0"}`)}
-	targetKey, err := awgmodels.GeneratePrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	targetPublicKey := targetKey.PublicKey()
-	providerStatus, _ := json.Marshal(map[string]string{"publicKey": targetPublicKey.String()})
-	target := models.Resource{ID: uuid.New().String(), ServerID: targetServer.ID.String(), APIVersion: "test/v1", Kind: "Interface", Name: "awg0", Spec: []byte(`{}`), Status: models.ResourceStatus{Provider: providerStatus}}
+	source := models.Resource{ID: uuid.New().String(), ServerID: sourceServer.ID.String(), APIVersion: "test/v1", Kind: "Interface", Name: "office", Spec: []byte(`{}`)}
+	target := models.Resource{ID: uuid.New().String(), ServerID: targetServer.ID.String(), APIVersion: "test/v1", Kind: "Interface", Name: "office", Spec: []byte(`{}`)}
 	for _, resource := range []models.Resource{source, target} {
 		if err := svc.saveProviderResource(resource.ServerID, resource); err != nil {
 			t.Fatal(err)
@@ -47,8 +42,12 @@ func TestGetTunnelMetricsMatchesDestinationPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p95 := 87.5
-	sourceAgent.metrics["awg0"] = awgmodels.InterfaceSnapshot{Interface: "awg0", Peers: []awgmodels.PeerSnapshot{{PublicKey: hex.EncodeToString(targetPublicKey[:]), LatencyP95Ms: &p95}}}
+	p95, other := 87.5, 12.5
+	sourceAgent.metrics["Interface/office"] = models.ResourceMetrics{Peers: []models.PeerMetrics{
+		{Name: "alice", LatencyP95Ms: &other},
+		{Link: connection.ID, LatencyP95Ms: &p95},
+	}}
+	sourceAgent.histories["Interface/office"] = models.ResourceMetricsHistory{Peers: []models.PeerMetricsHistory{{Link: connection.ID}}}
 	metrics, err := svc.GetTunnelMetrics()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +59,39 @@ func TestGetTunnelMetricsMatchesDestinationPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Peers) != 1 || history.Peers[0].PublicKey != hex.EncodeToString(targetPublicKey[:]) || len(history.Peers[0].Points) != 1 {
+	if len(history.Peers) != 1 || history.Peers[0].Link != connection.ID {
 		t.Fatalf("unexpected peer history: %+v", history)
+	}
+	report, err := svc.GetServerInterfaceMetrics(sourceServer.ID.String(), source.ID)
+	if err != nil || len(report.Peers) != 2 || report.Peers[0].Name != "alice" || report.Peers[1].Link != connection.ID {
+		t.Fatalf("unexpected interface metrics: %+v, %v", report, err)
+	}
+}
+
+// A provider that keeps no metrics makes the metric an error, not a match.
+func TestGetTunnelMetricsReportsProviderWithoutMetrics(t *testing.T) {
+	svc := newTestService(t)
+	sourceServer, _ := newLinkTestServer(t, svc, "a")
+	targetServer, _ := newLinkTestServer(t, svc, "b")
+	source := models.Resource{ID: uuid.New().String(), ServerID: sourceServer.ID.String(), APIVersion: "test/v1", Kind: "Interface", Name: "office", Spec: []byte(`{}`)}
+	target := models.Resource{ID: uuid.New().String(), ServerID: targetServer.ID.String(), APIVersion: "test/v1", Kind: "Interface", Name: "office", Spec: []byte(`{}`)}
+	for _, resource := range []models.Resource{source, target} {
+		if err := svc.saveProviderResource(resource.ServerID, resource); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connection, err := svc.CreateProviderLink(source.ID, target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := svc.GetTunnelMetrics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metrics) != 1 || metrics[0].ConnectionID != "link:"+connection.ID || metrics[0].LatencyP95Ms != nil || len(metrics[0].Error) == 0 {
+		t.Fatalf("unexpected tunnel metrics: %+v", metrics)
+	}
+	if _, err := svc.GetServerInterfaceMetrics(sourceServer.ID.String(), source.ID); errors.As(err, new(*agentclient.NotFoundError)) == false {
+		t.Fatalf("metrics of a provider without them = %v", err)
 	}
 }

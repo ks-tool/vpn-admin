@@ -68,9 +68,12 @@ func (s *Service) DeployAgentPack(id string, deployment models.AgentDeployment) 
 
 	s.deployStatus.start(sID)
 	go func() {
-		err := deploy.ToPack(context.Background(), *srv, deployment, s.tunnels.PassphraseFor(sID), s.tunnels.SudoPasswordFor(sID), func(step string) {
-			s.deployStatus.setStep(sID, step)
-		})
+		err := s.connectForDeploy(srv)
+		if err == nil {
+			err = deploy.ToPack(context.Background(), *srv, deployment, s.tunnels.PassphraseFor(sID), s.tunnels.SudoPasswordFor(sID), func(step string) {
+				s.deployStatus.setStep(sID, step)
+			})
+		}
 		if err == nil {
 			err = s.markAgentInstalled(srv)
 		}
@@ -80,6 +83,14 @@ func (s *Service) DeployAgentPack(id string, deployment models.AgentDeployment) 
 		}
 	}()
 	return nil
+}
+
+// connectForDeploy is checkHostKey as the "connect" step of serverID's
+// deployment.
+func (s *Service) connectForDeploy(srv *models.Server) error {
+	sID := srv.ID
+	s.deployStatus.setStep(sID, "connect")
+	return s.checkHostKey(srv)
 }
 
 func (s *Service) markAgentInstalled(server *models.Server) error {
@@ -123,9 +134,12 @@ func (s *Service) DeployProvider(id string, provider models.ProviderDeployment, 
 	s.deployStatus.start(sID)
 	s.deployStatus.setStep(sID, "install_provider_"+provider.Name)
 	go func() {
-		err := deploy.ProviderToPack(context.Background(), *srv, provider, registry, s.tunnels.PassphraseFor(sID), s.tunnels.SudoPasswordFor(sID), func(step string) {
-			s.deployStatus.setStep(sID, step)
-		})
+		err := s.connectForDeploy(srv)
+		if err == nil {
+			err = deploy.ProviderToPack(context.Background(), *srv, provider, registry, s.tunnels.PassphraseFor(sID), s.tunnels.SudoPasswordFor(sID), func(step string) {
+				s.deployStatus.setStep(sID, step)
+			})
+		}
 		if err == nil {
 			err = s.waitForProvider(id, provider.Name, 20*time.Second)
 		}
@@ -153,7 +167,10 @@ func (s *Service) RemoveProvider(id, name string) error {
 	s.deployStatus.start(sID)
 	s.deployStatus.setStep(sID, "remove_provider_"+name)
 	go func() {
-		err := deploy.RemoveProviderFromPack(context.Background(), *srv, name, s.tunnels.PassphraseFor(sID), s.tunnels.SudoPasswordFor(sID))
+		err := s.connectForDeploy(srv)
+		if err == nil {
+			err = deploy.RemoveProviderFromPack(context.Background(), *srv, name, s.tunnels.PassphraseFor(sID), s.tunnels.SudoPasswordFor(sID))
+		}
 		if err == nil {
 			err = s.waitForProviderRemoval(id, name, 20*time.Second)
 		}

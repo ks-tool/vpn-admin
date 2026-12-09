@@ -16,7 +16,7 @@
 
 import {useEffect, useMemo, useState} from 'react';
 import {useTranslation} from 'react-i18next';
-import {ArrowRightLeft, FileInput, Key, Plus, Power, PowerOff, QrCode, Trash2} from 'lucide-react';
+import {Key, Plus, Power, PowerOff, Trash2} from 'lucide-react';
 import {toast} from 'sonner';
 import {ConfirmModal} from '@/components/common/ConfirmModal';
 import {Container} from '@/components/common/Container';
@@ -32,8 +32,8 @@ import {
     putProviderResource,
     runProviderResourceAction,
 } from '@/services/resources';
-import {ResourceAction, type ActionState} from './ResourceManager';
-import type {ActionResult, ProviderDefinition, ProviderResource, ResourceDefinition, Server, User} from '@/types';
+import {ActionIcon, ResourceAction, type ActionState} from './ResourceManager';
+import type {ActionResult, ActionDefinition, ProviderDefinition, ProviderResource, ResourceDefinition, Server, User} from '@/types';
 
 interface UserPeerManagerProps {
     user: User;
@@ -53,6 +53,14 @@ function providerName(resource: ProviderResource): string {
 
 function peerName(peer: ProviderResource): string {
     return typeof peer.spec.name === 'string' && peer.spec.name.length > 0 ? peer.spec.name : peer.name;
+}
+
+// The one thing the admin knows about an action's arguments is where the
+// server is reached: an `endpoint` argument starts as that address.
+function endpointArgument(action: ActionDefinition, endpoint: string): Record<string, unknown> | undefined {
+    const properties = action.argumentsSchema?.properties as Record<string, unknown> | undefined;
+    if (!endpoint || !properties || !('endpoint' in properties)) return undefined;
+    return {endpoint};
 }
 
 function clientEndpoint(server: Server | undefined, iface: ProviderResource | undefined): string {
@@ -175,8 +183,8 @@ export function UserPeerManager({user, servers, resources, onChanged}: UserPeerM
                         const iface = interfaces.find(item => item.id === interfaceRef);
                         const disabled = peer.spec.disabled === true;
                         const detail = details[peer.id];
-                        const pendingSecret = peer.status.conditions?.some(condition => condition.reason === 'SecretMigrationPending') === true || peer.status.provider?.secretMigrationPending === true;
-                        const actions = detail?.definition.actions?.filter(item => item.name === 'renderClientConfig' && !pendingSecret || item.name === 'migratePeer' || item.name === 'importSecret' && pendingSecret) ?? [];
+                        // What a peer can do is what its provider's schema lists.
+                        const actions = detail?.definition.actions ?? [];
                         return (
                             <div key={peer.id} className="rounded-lg border border-input bg-background p-4 dark:border-white/10 dark:bg-white/5">
                                 <div className="mb-2 flex items-center justify-between">
@@ -191,13 +199,14 @@ export function UserPeerManager({user, servers, resources, onChanged}: UserPeerM
                                                 onClick={() => setAction({
                                                     item: {resource: peer, ...detail},
                                                     action: actionDefinition,
-                                                    initialArguments: actionDefinition.name === 'renderClientConfig' ? {endpoint: clientEndpoint(server, iface)} : undefined,
+                                                    initialArguments: endpointArgument(actionDefinition, clientEndpoint(server, iface)),
                                                 })}
                                                 disabled={busy}
                                                 className="rounded p-1 text-muted-foreground transition-colors hover:text-foreground dark:text-zinc-500 dark:hover:text-zinc-300"
                                                 title={actionDefinition.title}
+                                                aria-label={actionDefinition.title}
                                             >
-                                                {actionDefinition.name === 'renderClientConfig' ? <QrCode size={16}/> : actionDefinition.name === 'migratePeer' ? <ArrowRightLeft size={16}/> : <FileInput size={16}/>}
+                                                <ActionIcon name={actionDefinition.name}/>
                                             </button>
                                         ))}
                                         <button

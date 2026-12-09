@@ -29,7 +29,7 @@
 export interface AgentReleaseAsset {
   /**
    * Name is the release-relative asset filename, e.g.
-   * "vpn-agent-userspace_linux_amd64".
+   * "vpn-agent_linux_amd64".
    */
   name: string;
   /**
@@ -41,13 +41,6 @@ export interface AgentReleaseAsset {
    * ("amd64"/"arm64"), or "" if it couldn't be determined.
    */
   arch: string;
-  /**
-   * Userspace is true for the userspace agent binary (vpn-agent-userspace),
-   * false for the kernel one (vpn-agent). It maps straight onto
-   * AgentSource.Userspace so a source created from this asset skips (or keeps)
-   * the AmneziaWG kernel-module pre-check on deploy correctly.
-   */
-  userspace: boolean;
   /**
    * URL is the asset's direct download URL (GitHub's browser_download_url).
    */
@@ -97,22 +90,13 @@ export interface AgentSource {
   cacheLocally?: boolean;
   /**
    * Image, when set instead of URL/Path, is a Docker image reference (e.g.
-   * ghcr.io/ks-tool/vpn-agent-userspace:latest). Deploying such a source runs
-   * the agent as a Docker container on the server (see deploy.ToAgent's docker
-   * path) rather than as a systemd unit — for hosts using the userspace
-   * amneziawg-go image. Exactly one of URL, Path or Image is set; CacheLocally
-   * is meaningless here (Docker pulls the image itself) and is always false.
+   * ghcr.io/ks-tool/vpn-agent:latest). Deploying such a source runs the agent
+   * as a Docker container on the server (see deploy.ToAgent's docker path)
+   * rather than as a systemd unit. Exactly one of URL, Path or Image is set;
+   * CacheLocally is meaningless here (Docker pulls the image itself) and is
+   * always false.
    */
   image?: string;
-  /**
-   * Userspace marks a URL/Path source as the *userspace* agent binary
-   * (vpn-agent-userspace), which runs over systemd with no kernel module. The
-   * systemd deploy then skips its AmneziaWG-kernel-module pre-check (which
-   * otherwise fails fast, as it must for the kernel agent — see
-   * deploy.deploySystemd). Meaningless for an Image source (a Docker image is
-   * inherently the userspace agent) — always false there.
-   */
-  userspace?: boolean;
 }
 
 //////////
@@ -159,6 +143,59 @@ export interface DeployStatus {
    * true and the deploy failed.
    */
   error?: string;
+}
+
+//////////
+// source: metrics.go
+
+/**
+ * ResourceMetrics is the provider-neutral metrics report for one resource,
+ * usually an Interface: the JSON the agent serves from a resource's
+ * /metrics. Every entry belongs to a Peer resource or to the Link that
+ * created it, so the admin never interprets a provider's keys.
+ */
+export interface ResourceMetrics {
+  peers: PeerMetrics[];
+}
+export interface PeerMetrics {
+  /**
+   * Peer is the Peer resource ID when the entry is a user peer.
+   */
+  peer?: string;
+  /**
+   * Link is the Link ID when the entry belongs to a committed link.
+   */
+  link?: string;
+  name?: string;
+  key?: string;
+  rx: number /* uint64 */;
+  tx: number /* uint64 */;
+  lastSeen: number /* time.Time */;
+  online: boolean;
+  latencyP95Ms?: number /* float64 */;
+}
+/**
+ * ResourceMetricsHistory is the retained per-peer sample history of one resource.
+ */
+export interface ResourceMetricsHistory {
+  peers: PeerMetricsHistory[];
+}
+export interface PeerMetricsHistory {
+  peer?: string;
+  link?: string;
+  name?: string;
+  key?: string;
+  points: PeerMetricsPoint[];
+}
+/**
+ * PeerMetricsPoint is one retained sample. RxBytes and TxBytes are cumulative
+ * counters; LastSeen is the peer's last activity at that sample.
+ */
+export interface PeerMetricsPoint {
+  timestamp: number /* time.Time */;
+  rx: number /* uint64 */;
+  tx: number /* uint64 */;
+  lastSeen: number /* time.Time */;
 }
 
 //////////
@@ -255,6 +292,52 @@ export interface SSHConfig {
    */
   keyData?: string;
   password?: string;
+  /**
+   * HostKey pins the server's public host key, in authorized_keys form, as
+   * recorded on the first connection made to it (see sshclient.DialTrusted).
+   * Every later connection has to present the same key.
+   */
+  hostKey?: string;
+}
+/**
+ * ServerView is a server as the service hands it out: everything a caller
+ * needs to show and edit one, without the secrets kept to reach it. The stored
+ * SSH credentials and the agent's TLS private keys are never part of a
+ * response — the view only says which of them are set, and an edit that sends
+ * none of them back keeps the stored ones (see service.UpdateServer).
+ */
+export interface ServerView {
+  id: string;
+  name: string;
+  info: ServerInfo;
+  ssh: SSHView;
+  agent: AgentView;
+  unmanaged?: boolean;
+}
+/**
+ * SSHView is the SSH endpoint of a server and which credentials are stored
+ * for it, never the credentials themselves.
+ */
+export interface SSHView {
+  host: string;
+  port?: number /* uint16 */;
+  user?: string;
+  key?: string;
+  /**
+   * HasKeyData and HasPassword report an uploaded key and a password in
+   * storage; neither is returned (see SSHConfig).
+   */
+  hasKeyData?: boolean;
+  hasPassword?: boolean;
+  /**
+   * HostKey is the pinned public host key, empty until the first connection
+   * recorded it.
+   */
+  hostKey?: string;
+  /**
+   * HostKeyFingerprint is HostKey the way ssh-keygen -lf prints it.
+   */
+  hostKeyFingerprint?: string;
 }
 export interface Agent {
   addr: string;
@@ -266,14 +349,20 @@ export interface Agent {
    * (false) keeps monitoring enabled, matching the agent's own default.
    */
   monitoringDisabled?: boolean;
+}
+/**
+ * AgentView is an agent's connection settings and flags, without the TLS
+ * material the connection is made with.
+ */
+export interface AgentView {
+  addr: string;
+  installed?: boolean;
   /**
-   * ProfilingEnabled mirrors MonitoringDisabled for the agent's Go runtime
-   * profiling (the /debug/pprof endpoints, see Service.SetServerProfiling).
-   * Off by default; when true the admin has turned the agent's profiling on
-   * and SyncServer re-applies it after a redeploy (the agent starts with
-   * profiling off). Surfaced on the dashboard as an icon by the server name.
+   * TLSConfigured reports that the agent is reached directly over mTLS, with
+   * certificates the admin issued and keeps to itself.
    */
-  profilingEnabled?: boolean;
+  tlsConfigured?: boolean;
+  monitoringDisabled?: boolean;
 }
 /**
  * AgentStatus is the health and migration state of a server's agent shown on

@@ -28,9 +28,10 @@ import (
 )
 
 func TestProviderDefinitionCacheUsesAPIVersionFileNames(t *testing.T) {
+	// newTestService isolates HOME too; this test needs to know the directory.
+	svc := newTestService(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	svc := newTestService(t)
 	serverID := uuid.New().String()
 	definition := models.ResourceDefinition{APIVersion: "xray.ks-tool.dev/v1", Kind: "Interface", SpecSchema: json.RawMessage(`{"type":"object"}`)}
 	manifest := &models.Manifest{ProtocolVersion: models.ProtocolVersion, Providers: []models.ProviderDefinition{{Name: "xray", Version: "1", Resources: []models.ResourceDefinition{definition}}}}

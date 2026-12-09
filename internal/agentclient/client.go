@@ -14,10 +14,10 @@
   limitations under the License.
 */
 
-// Package agentclient is a typed HTTP client over the agent's resource API
-// and its transparent provider bridge. It takes an arbitrary *http.Client
-// so the caller decides the transport — an SSH
-// tunnel (internal/sshclient.TunnelClient) or a direct mTLS client — the
+// Package agentclient is a typed HTTP client over the agent's HTTP API: its
+// resource API and the host metrics and settings of the agent itself. It
+// takes an arbitrary *http.Client so the caller decides the transport — an
+// SSH tunnel (internal/sshclient.TunnelClient) or a direct mTLS client — the
 // client itself doesn't care which.
 package agentclient
 
@@ -30,19 +30,8 @@ import (
 	"net/http"
 	"strings"
 
-	awgmodels "github.com/ks-tool/vpn-agent/v2/providers/awg/models"
-
 	agentmodels "github.com/ks-tool/vpn-agent/v2/models"
 )
-
-// NotFoundError reports that the AWG provider has no metrics for the interface.
-type NotFoundError struct {
-	Interface string
-}
-
-func (e *NotFoundError) Error() string {
-	return fmt.Sprintf("interface %q not found on agent", e.Interface)
-}
 
 // Client talks to a single agent's HTTP API.
 type Client struct {
@@ -73,7 +62,7 @@ func (c *Client) Info(ctx context.Context) (*agentmodels.HostInfo, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, responseError(resp, "")
+		return nil, responseError(resp)
 	}
 
 	var info agentmodels.HostInfo
@@ -97,7 +86,7 @@ func (c *Client) Metrics(ctx context.Context) (*agentmodels.SystemSnapshot, erro
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, responseError(resp, "")
+		return nil, responseError(resp)
 	}
 
 	var snap agentmodels.SystemSnapshot
@@ -105,53 +94,6 @@ func (c *Client) Metrics(ctx context.Context) (*agentmodels.SystemSnapshot, erro
 		return nil, fmt.Errorf("decode system metrics snapshot: %w", err)
 	}
 	return &snap, nil
-}
-
-// InterfaceMetrics fetches one interface's peer metrics and agent-measured p95 latency.
-func (c *Client) InterfaceMetrics(ctx context.Context, name string) (*awgmodels.InterfaceSnapshot, error) {
-	var snapshot awgmodels.MetricsSnapshot
-	if err := c.interfaceMetricsGet(ctx, "/v2/providers/awg/bridge/metrics", &snapshot); err != nil {
-		return nil, err
-	}
-	for index := range snapshot.Interfaces {
-		if snapshot.Interfaces[index].Interface == name {
-			return &snapshot.Interfaces[index], nil
-		}
-	}
-	return nil, &NotFoundError{Interface: name}
-}
-
-// InterfaceMetricsHistory fetches one interface's retained peer history.
-func (c *Client) InterfaceMetricsHistory(ctx context.Context, name string) (*awgmodels.InterfaceHistory, error) {
-	var history awgmodels.SystemHistory
-	if err := c.interfaceMetricsGet(ctx, "/v2/providers/awg/bridge/metrics/history", &history); err != nil {
-		return nil, err
-	}
-	for index := range history.Interfaces {
-		if history.Interfaces[index].Interface == name {
-			return &history.Interfaces[index], nil
-		}
-	}
-	return nil, &NotFoundError{Interface: name}
-}
-
-func (c *Client) interfaceMetricsGet(ctx context.Context, path string, output any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("GET %s: %w", path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return responseError(resp, "")
-	}
-	if err := json.NewDecoder(resp.Body).Decode(output); err != nil {
-		return fmt.Errorf("decode interface metrics: %w", err)
-	}
-	return nil
 }
 
 // MetricsHistory fetches host-level samples retained by the agent (GET /metrics/history).
@@ -168,7 +110,7 @@ func (c *Client) MetricsHistory(ctx context.Context) (*agentmodels.SystemHistory
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, responseError(resp, "")
+		return nil, responseError(resp)
 	}
 
 	var hist agentmodels.SystemHistory
@@ -202,82 +144,9 @@ func (c *Client) SetMetricsEnabled(ctx context.Context, enabled bool) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return responseError(resp, "")
+		return responseError(resp)
 	}
 	return nil
-}
-
-// SetProfilingEnabled turns the agent's Go runtime profiling (the /debug/pprof
-// endpoints) on/off at runtime (PATCH /profiling). Like metrics, not persisted
-// by the agent across restarts — re-applied via SyncServer.
-func (c *Client) SetProfilingEnabled(ctx context.Context, enabled bool) error {
-	body, err := json.Marshal(map[string]bool{"enabled": enabled})
-	if err != nil {
-		return fmt.Errorf("marshal profiling state: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, c.baseURL+"/profiling", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	markIdempotent(req)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("PATCH /profiling: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return responseError(resp, "")
-	}
-	return nil
-}
-
-// maxProfileBytes caps how much of a profiling dump the admin will read, so a
-// runaway/hostile response can't exhaust its memory. Real pprof dumps are far
-// smaller (KBs to a few MB).
-const maxProfileBytes = 128 << 20 // 128 MiB
-
-// Profile fetches a Go runtime profiling dump from the agent
-// (GET /debug/pprof/<name>). For the CPU "profile" and "trace" kinds, seconds
-// sets the sampling window (appended as ?seconds=N); it's ignored for the
-// instantaneous kinds (heap/goroutine/allocs/…). The agent answers 403 unless
-// profiling is enabled (SetProfilingEnabled). Returns the raw dump bytes.
-func (c *Client) Profile(ctx context.Context, name string, seconds int) ([]byte, error) {
-	u := c.baseURL + "/debug/pprof/" + name
-	if seconds > 0 {
-		u += fmt.Sprintf("?seconds=%d", seconds)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("GET /debug/pprof/%s: %w", name, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, responseError(resp, "")
-	}
-
-	// Read one byte past the cap so hitting it is distinguishable from a genuine
-	// EOF: io.ReadAll(io.LimitReader(body, N)) returns exactly N bytes with a nil
-	// error when the body is larger, which would silently hand back a truncated —
-	// and therefore corrupt, unparseable — dump. Error out instead.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProfileBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read profile: %w", err)
-	}
-	if int64(len(data)) > maxProfileBytes {
-		return nil, fmt.Errorf("profile dump exceeds %d bytes; refusing to return a truncated dump", maxProfileBytes)
-	}
-	return data, nil
 }
 
 // markIdempotent tells net/http.Transport it's safe to silently retry req
@@ -307,10 +176,7 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("agent returned %s: %s", e.Status, e.Body)
 }
 
-func responseError(resp *http.Response, name string) error {
-	if resp.StatusCode == http.StatusNotFound && len(name) > 0 {
-		return &NotFoundError{Interface: name}
-	}
+func responseError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	return &HTTPError{StatusCode: resp.StatusCode, Status: resp.Status, Body: strings.TrimSpace(string(body))}
 }

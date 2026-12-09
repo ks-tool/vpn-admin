@@ -71,7 +71,7 @@ func TestTunnelDropped(t *testing.T) {
 		err  error
 	}{
 		{"nil", nil},
-		{"agent 404", &agentclient.NotFoundError{Interface: "awg1"}},
+		{"agent 404", &agentclient.HTTPError{StatusCode: 404, Status: "404 Not Found"}},
 		{"agent 4xx/5xx body", errors.New("agent returned 400 Bad Request: bad config")},
 	}
 	for _, tc := range notRetryable {

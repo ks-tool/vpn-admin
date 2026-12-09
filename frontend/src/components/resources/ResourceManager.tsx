@@ -235,7 +235,7 @@ export function ResourceManager({serverId, kind = 'Interface', userId, onChanged
     );
 }
 
-function ActionIcon({name}: {name: string}) {
+export function ActionIcon({name}: {name: string}) {
     switch (name) {
         case 'importSecret':
             return <FileInput size={15} />;

@@ -41,8 +41,8 @@ const (
 	defaultAgentPort    = "8080"
 )
 
-// deployDocker runs the agent as a Docker container from src.Image (the
-// userspace amneziawg-go build). It pre-checks Docker is up (`docker info` —
+// deployDocker runs the agent as a Docker container from src.Image. It
+// pre-checks Docker is up (`docker info` —
 // output reusable later for server info), uploads mTLS material if configured,
 // then (re)creates the container with a single `docker run -d` (no separate
 // pull — run fetches the image if it's missing).
@@ -85,8 +85,8 @@ func dockerRunCmd(srv models.Server, src models.AgentSource, udpPorts []uint16) 
 	var b strings.Builder
 	b.WriteString("docker rm -f " + dockerContainerName + " >/dev/null 2>&1; ")
 	b.WriteString("docker run -d --name " + dockerContainerName + " --restart unless-stopped")
-	// Privileges the userspace agent needs, kept minimal (no --privileged):
-	//   - /dev/net/tun: create the userspace WireGuard TUN device.
+	// Privileges the agent needs, kept minimal (no --privileged):
+	//   - /dev/net/tun: create the TUN device a VPN provider brings up.
 	//   - CAP_NET_ADMIN: configure the interface (addr/link/routes) and run the
 	//     policy-routing / iptables lifecycle hooks.
 	//   - CAP_NET_RAW: the iptables hooks (NAT/mangle) need it.

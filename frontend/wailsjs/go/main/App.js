@@ -22,8 +22,8 @@ export function ChangeCredentials(arg1, arg2, arg3) {
   return window['go']['main']['App']['ChangeCredentials'](arg1, arg2, arg3);
 }
 
-export function CreateAgentSource(arg1, arg2, arg3, arg4, arg5, arg6) {
-  return window['go']['main']['App']['CreateAgentSource'](arg1, arg2, arg3, arg4, arg5, arg6);
+export function CreateAgentSource(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['CreateAgentSource'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function CreateNetworkInterface(arg1, arg2) {
@@ -142,10 +142,6 @@ export function GetServerMetricsHistory(arg1) {
   return window['go']['main']['App']['GetServerMetricsHistory'](arg1);
 }
 
-export function GetServerProfile(arg1, arg2, arg3) {
-  return window['go']['main']['App']['GetServerProfile'](arg1, arg2, arg3);
-}
-
 export function GetTopology() {
   return window['go']['main']['App']['GetTopology']();
 }
@@ -250,10 +246,6 @@ export function SaveQRCode(arg1, arg2, arg3) {
   return window['go']['main']['App']['SaveQRCode'](arg1, arg2, arg3);
 }
 
-export function SaveServerProfile(arg1, arg2, arg3) {
-  return window['go']['main']['App']['SaveServerProfile'](arg1, arg2, arg3);
-}
-
 export function SaveTextFile(arg1, arg2, arg3) {
   return window['go']['main']['App']['SaveTextFile'](arg1, arg2, arg3);
 }
@@ -282,10 +274,6 @@ export function SetServerMonitoring(arg1, arg2) {
   return window['go']['main']['App']['SetServerMonitoring'](arg1, arg2);
 }
 
-export function SetServerProfiling(arg1, arg2) {
-  return window['go']['main']['App']['SetServerProfiling'](arg1, arg2);
-}
-
 export function StartTunnels() {
   return window['go']['main']['App']['StartTunnels']();
 }
@@ -298,6 +286,10 @@ export function SyncServer(arg1) {
   return window['go']['main']['App']['SyncServer'](arg1);
 }
 
+export function TrustServerHostKey(arg1) {
+  return window['go']['main']['App']['TrustServerHostKey'](arg1);
+}
+
 export function UnlockServerSSH(arg1, arg2, arg3) {
   return window['go']['main']['App']['UnlockServerSSH'](arg1, arg2, arg3);
 }
@@ -306,8 +298,8 @@ export function UnlockServerSudo(arg1, arg2, arg3) {
   return window['go']['main']['App']['UnlockServerSudo'](arg1, arg2, arg3);
 }
 
-export function UpdateAgentSource(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
-  return window['go']['main']['App']['UpdateAgentSource'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+export function UpdateAgentSource(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['UpdateAgentSource'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function UpdateNetworkInterface(arg1, arg2) {

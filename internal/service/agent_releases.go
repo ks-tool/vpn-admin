@@ -113,8 +113,8 @@ func fetchAgentReleases(ctx context.Context) ([]models.AgentReleaseAsset, error)
 	assets := make([]models.AgentReleaseAsset, 0, len(agent)*4)
 	for _, r := range agent {
 		version := r.TagName
-		// Deterministic within-release order (userspace before kernel, amd64
-		// before arm64) so the list doesn't jitter between fetches.
+		// Deterministic within-release order (amd64 before arm64) so the list
+		// doesn't jitter between fetches.
 		sort.SliceStable(r.Assets, func(i, j int) bool { return r.Assets[i].Name < r.Assets[j].Name })
 		for _, a := range r.Assets {
 			if !isAgentBinaryAsset(a.Name) {
@@ -124,7 +124,6 @@ func fetchAgentReleases(ctx context.Context) ([]models.AgentReleaseAsset, error)
 				Name:        a.Name,
 				Version:     version,
 				Arch:        assetArch(a.Name),
-				Userspace:   strings.Contains(a.Name, "userspace"),
 				URL:         a.DownloadURL,
 				Size:        a.Size,
 				PublishedAt: r.PublishedAt,

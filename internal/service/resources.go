@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -225,7 +226,11 @@ func (s *Service) listProviderResources(serverID, provider string, adopt bool) (
 			result = append(result, *recreated)
 			continue
 		}
-		if managed && sameProviderSpec(localItem.Spec, item.Spec) {
+		// The agent raises the generation itself when a provider publishes a key
+		// or an action changes the desired state. A newer generation with another
+		// spec is that change, not drift to push back.
+		kept := sameProviderSpec(localItem.Spec, item.Spec) || item.Generation > localItem.Generation
+		if managed && kept {
 			secretItem := localItem
 			secretItem.Generation = item.Generation
 			secretItem.Status.ObservedGeneration = item.Status.ObservedGeneration
@@ -234,7 +239,9 @@ func (s *Service) listProviderResources(serverID, provider string, adopt bool) (
 			if err := s.syncProviderResourceSecret(serverID, definition, secretItem); err != nil {
 				return nil, err
 			}
-			item.Spec = localItem.Spec
+			if sameProviderSpec(localItem.Spec, item.Spec) {
+				item.Spec = localItem.Spec
+			}
 			if err := s.saveProviderResource(serverID, item); err != nil {
 				return nil, err
 			}
@@ -253,8 +260,14 @@ func (s *Service) listProviderResources(serverID, provider string, adopt bool) (
 			}); err != nil {
 				return nil, err
 			}
-			if err := s.syncProviderResourceSecret(serverID, definition, *updated); err != nil {
-				return nil, err
+			// The answer to the admin's own write only says the new desired
+			// state is not reconciled yet. Whether the provider confirmed
+			// holding the secret is read from the agent's listing (the branch
+			// above), never from it.
+			if secretMigrationPending(*updated) {
+				if err := s.pushProviderResourceSecret(serverID, definition, *updated); err != nil {
+					return nil, err
+				}
 			}
 			if err := s.saveProviderResource(serverID, *updated); err != nil {
 				return nil, err
@@ -318,6 +331,34 @@ func (s *Service) listProviderResources(serverID, provider string, adopt bool) (
 	return result, nil
 }
 
+// migratedProviders lists, by name, every provider the server's resources
+// belong to.
+func (s *Service) migratedProviders(serverID string) ([]string, error) {
+	local, err := s.localProviderResources(serverID)
+	if err != nil {
+		return nil, err
+	}
+	unique := make(map[string]struct{}, len(local))
+	for _, item := range local {
+		unique[providerFromAPIVersion(item.APIVersion)] = struct{}{}
+	}
+	providers := make([]string, 0, len(unique))
+	for provider := range unique {
+		providers = append(providers, provider)
+	}
+	sort.Strings(providers)
+	return providers, nil
+}
+
+func manifestHasProvider(manifest *models.Manifest, name string) bool {
+	for _, provider := range manifest.Providers {
+		if provider.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // sameProviderSpec compares two specs as JSON rather than as bytes. The agent
 // re-encodes a spec it changed itself, a peer's published public key for one,
 // and that must not read as a change the admin has to push back.
@@ -330,6 +371,35 @@ func sameProviderSpec(local, remote json.RawMessage) bool {
 		return false
 	}
 	return reflect.DeepEqual(localDocument, remoteDocument)
+}
+
+// mergeProviderSpec keeps what the agent added to a spec on its own, a peer's
+// published public key for one, when the caller wrote its change from a copy
+// that predates it. A field the admin already had stays the caller's to change
+// or remove.
+func mergeProviderSpec(local, remote, incoming json.RawMessage) json.RawMessage {
+	var localFields, remoteFields, incomingFields map[string]json.RawMessage
+	if json.Unmarshal(local, &localFields) != nil || json.Unmarshal(remote, &remoteFields) != nil || json.Unmarshal(incoming, &incomingFields) != nil || incomingFields == nil {
+		return incoming
+	}
+	added := false
+	for name, value := range remoteFields {
+		_, known := localFields[name]
+		_, set := incomingFields[name]
+		if known || set {
+			continue
+		}
+		incomingFields[name] = value
+		added = true
+	}
+	if !added {
+		return incoming
+	}
+	merged, err := json.Marshal(incomingFields)
+	if err != nil {
+		return incoming
+	}
+	return merged
 }
 
 func (s *Service) completeServerMigration(server *models.Server) error {
@@ -345,12 +415,38 @@ func (s *Service) completeServerMigrationLocked(server *models.Server) error {
 	if err := s.repairMigratedTunnelPeers(server.ID.String()); err != nil {
 		return err
 	}
-	resources, err := s.listProviderResources(server.ID.String(), "awg", true)
+	// Migrated resources name their provider by apiVersion. The server stays
+	// unmanaged until the agent offers every provider they need; the inventory
+	// of each offered provider is adopted then, and only the providers with
+	// migrated resources are waited for.
+	required, err := s.migratedProviders(server.ID.String())
 	if err != nil {
 		return err
 	}
-	if err := s.waitProviderResourcesReady(server.ID.String(), "awg", resources); err != nil {
+	manifest, err := s.fetchProviderManifest(server.ID.String())
+	if err != nil {
 		return err
+	}
+	for _, provider := range required {
+		if !manifestHasProvider(manifest, provider) {
+			return fmt.Errorf("%w: %s", ErrProviderNotFound, provider)
+		}
+	}
+	offered := make([]string, 0, len(manifest.Providers))
+	for _, provider := range manifest.Providers {
+		offered = append(offered, provider.Name)
+	}
+	sort.Strings(offered)
+	for _, provider := range offered {
+		resources, err := s.listProviderResources(server.ID.String(), provider, true)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(required, provider) {
+			if err := s.waitProviderResourcesReady(server.ID.String(), provider, resources); err != nil {
+				return err
+			}
+		}
 	}
 	links, err := s.store.Links().List()
 	if err != nil {
@@ -470,6 +566,9 @@ func (s *Service) PutProviderResource(serverID, provider, kind, name string, spe
 		}
 		desired.ID = existing.ID
 		desired.Generation = existing.Generation
+		if managed != nil {
+			desired.Spec = mergeProviderSpec(managed.Spec, existing.Spec, spec)
+		}
 	}
 	var result *models.Resource
 	err = s.withAgent(serverID, func(ctx context.Context, client *agentclient.Client) error {
@@ -576,26 +675,36 @@ func (s *Service) DeleteProviderResource(serverID, provider, kind, name string) 
 	return nil
 }
 
+// syncProviderResourceSecret keeps the provider and the admin's copy of a
+// resource's secret in step. The copy exists only for a migration the agent
+// has not confirmed yet (ADR-0001): while the agent waits for the secret the
+// copy is handed to the provider, and once the agent reports the resource
+// settled without waiting for it the copy is dropped — the admin is not a
+// second place a secret lives. item carries the agent's status for the
+// resource, read after its reconcile.
 func (s *Service) syncProviderResourceSecret(serverID string, definition *models.ProviderDefinition, item models.Resource) error {
-	pending := item.Generation > item.Status.ObservedGeneration
-	for _, condition := range item.Status.Conditions {
-		if condition.Type == "Secrets" && condition.Reason == "SecretMigrationPending" {
-			pending = true
-			break
-		}
-	}
-	if !pending {
-		var providerStatus struct {
-			SecretMigrationPending bool `json:"secretMigrationPending"`
-		}
-		if json.Unmarshal(item.Status.Provider, &providerStatus) == nil {
-			pending = providerStatus.SecretMigrationPending
-		}
-	}
-	if !pending {
-		return nil
+	if !secretMigrationPending(item) {
+		return s.store.Secrets().Delete(item.ID)
 	}
 	return s.pushProviderResourceSecret(serverID, definition, item)
+}
+
+// secretMigrationPending reports whether the agent has yet to confirm holding
+// item's secret: the resource is still to be reconciled, or the provider says
+// it is waiting for the secret.
+func secretMigrationPending(item models.Resource) bool {
+	if item.Generation > item.Status.ObservedGeneration {
+		return true
+	}
+	for _, condition := range item.Status.Conditions {
+		if condition.Type == "Secrets" && condition.Reason == "SecretMigrationPending" {
+			return true
+		}
+	}
+	var providerStatus struct {
+		SecretMigrationPending bool `json:"secretMigrationPending"`
+	}
+	return json.Unmarshal(item.Status.Provider, &providerStatus) == nil && providerStatus.SecretMigrationPending
 }
 
 func (s *Service) pushProviderResourceSecret(serverID string, definition *models.ProviderDefinition, item models.Resource) error {
