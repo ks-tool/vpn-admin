@@ -17,9 +17,7 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/ks-tool/vpn-admin/internal/service"
 	"github.com/ks-tool/vpn-admin/models"
@@ -231,157 +229,6 @@ func (h *Handler) serverSync(w http.ResponseWriter, r bunrouter.Request) error {
 	return nil
 }
 
-func (h *Handler) serverReconcile(w http.ResponseWriter, r bunrouter.Request) error {
-	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
-
-	sID, err := serverID(r)
-	if err != nil {
-		return badRequest(err)
-	}
-	fields["server_id"] = sID
-	log.Debug().Fields(fields).Msg("reconciling server interfaces")
-
-	report, err := h.svc.ReconcileServer(sID)
-	if err != nil {
-		return handleErr(err, fields)
-	}
-
-	return bunrouter.JSON(w, report)
-}
-
-func (h *Handler) serverImportInterface(w http.ResponseWriter, r bunrouter.Request) error {
-	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
-
-	sID, err := serverID(r)
-	if err != nil {
-		return badRequest(err)
-	}
-	fields["server_id"] = sID
-
-	var req struct {
-		Interface string `json:"interface"`
-	}
-	if err = decode(r, &req); err != nil {
-		return badRequest(err)
-	}
-	fields["interface"] = req.Interface
-	log.Debug().Fields(fields).Msg("importing interface from agent")
-
-	iface, err := h.svc.ImportInterface(sID, req.Interface)
-	if err != nil {
-		return handleErr(err, fields)
-	}
-
-	return bunrouter.JSON(w, iface)
-}
-
-func (h *Handler) serverDeleteAgentInterface(w http.ResponseWriter, r bunrouter.Request) error {
-	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
-
-	sID, err := serverID(r)
-	if err != nil {
-		return badRequest(err)
-	}
-	fields["server_id"] = sID
-
-	var req struct {
-		Interface string `json:"interface"`
-	}
-	if err = decode(r, &req); err != nil {
-		return badRequest(err)
-	}
-	fields["interface"] = req.Interface
-	log.Debug().Fields(fields).Msg("deleting agent-only interface")
-
-	if err = h.svc.DeleteAgentInterface(sID, req.Interface); err != nil {
-		return handleErr(err, fields)
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-	return nil
-}
-
-// serverUnmanagedInterfaces lists the live interfaces on the server that its
-// agent doesn't manage (wg-quick/awg-quick ones) — read-only discovery, the
-// input to the wg-quick import below.
-func (h *Handler) serverUnmanagedInterfaces(w http.ResponseWriter, r bunrouter.Request) error {
-	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
-
-	sID, err := serverID(r)
-	if err != nil {
-		return badRequest(err)
-	}
-	fields["server_id"] = sID
-	log.Debug().Fields(fields).Msg("listing unmanaged interfaces")
-
-	list, err := h.svc.ListUnmanagedInterfaces(sID)
-	if err != nil {
-		return handleErr(err, fields)
-	}
-
-	return bunrouter.JSON(w, list)
-}
-
-// importRequest is the body of both wg-quick import endpoints: the interface
-// name (conf read from the server by the agent) and the user→peer map text.
-type importRequest struct {
-	Interface string `json:"interface"`
-	PeerMap   string `json:"peerMap"`
-}
-
-// serverImportPreview dry-runs a wg-quick import (Service.PreviewImport):
-// nothing is written, the response is the report. Validation → 400.
-func (h *Handler) serverImportPreview(w http.ResponseWriter, r bunrouter.Request) error {
-	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
-
-	sID, err := serverID(r)
-	if err != nil {
-		return badRequest(err)
-	}
-	fields["server_id"] = sID
-
-	var req importRequest
-	if err = decode(r, &req); err != nil {
-		return badRequest(err)
-	}
-	fields["interface"] = req.Interface
-	log.Debug().Fields(fields).Msg("previewing wg-quick import")
-
-	preview, err := h.svc.PreviewImport(sID, req.Interface, req.PeerMap)
-	if err != nil {
-		return handleErr(err, fields)
-	}
-
-	return bunrouter.JSON(w, preview)
-}
-
-// serverImportFromServer performs a wg-quick import
-// (Service.ImportInterfaceFromServer) and returns the created interface.
-func (h *Handler) serverImportFromServer(w http.ResponseWriter, r bunrouter.Request) error {
-	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
-
-	sID, err := serverID(r)
-	if err != nil {
-		return badRequest(err)
-	}
-	fields["server_id"] = sID
-
-	var req importRequest
-	if err = decode(r, &req); err != nil {
-		return badRequest(err)
-	}
-	fields["interface"] = req.Interface
-	log.Debug().Fields(fields).Msg("importing wg-quick interface")
-
-	iface, err := h.svc.ImportInterfaceFromServer(sID, req.Interface, req.PeerMap)
-	if err != nil {
-		return handleErr(err, fields)
-	}
-
-	w.WriteHeader(http.StatusCreated)
-	return bunrouter.JSON(w, iface)
-}
-
 func (h *Handler) serverMetrics(w http.ResponseWriter, r bunrouter.Request) error {
 	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
 
@@ -503,7 +350,7 @@ func (h *Handler) serverSetMonitoring(w http.ResponseWriter, r bunrouter.Request
 	return bunrouter.JSON(w, srv)
 }
 
-func (h *Handler) serverSetProfiling(w http.ResponseWriter, r bunrouter.Request) error {
+func (h *Handler) serverTrustHostKey(w http.ResponseWriter, r bunrouter.Request) error {
 	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
 
 	sID, err := serverID(r)
@@ -511,54 +358,14 @@ func (h *Handler) serverSetProfiling(w http.ResponseWriter, r bunrouter.Request)
 		return badRequest(err)
 	}
 	fields["server_id"] = sID
+	log.Info().Fields(fields).Msg("trusting the server's host key again")
 
-	var req struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err = decode(r, &req); err != nil {
-		return badRequest(err)
-	}
-	log.Debug().Fields(fields).Bool("enabled", req.Enabled).Msg("setting server profiling state")
-
-	srv, err := h.svc.SetServerProfiling(sID, req.Enabled)
+	srv, err := h.svc.TrustServerHostKey(sID)
 	if err != nil {
 		return handleErr(err, fields)
 	}
 
 	return bunrouter.JSON(w, srv)
-}
-
-// serverProfileDownload streams a Go runtime profiling dump (pprof) fetched from
-// the server's agent as a file download. `type` selects the profile kind
-// (default goroutine) and, for the CPU "profile"/"trace" kinds, `seconds` its
-// sampling window. Requires profiling enabled on the agent (else 403 upstream,
-// surfaced as an error).
-func (h *Handler) serverProfileDownload(w http.ResponseWriter, r bunrouter.Request) error {
-	fields := map[string]any{"method": r.Method, "path": r.URL.Path}
-
-	sID, err := serverID(r)
-	if err != nil {
-		return badRequest(err)
-	}
-	fields["server_id"] = sID
-
-	kind := r.URL.Query().Get("type")
-	if kind == "" {
-		kind = "goroutine"
-	}
-	seconds, _ := strconv.Atoi(r.URL.Query().Get("seconds"))
-	fields["profile"] = kind
-	log.Debug().Fields(fields).Int("seconds", seconds).Msg("fetching agent profile")
-
-	dump, err := h.svc.GetServerProfile(sID, kind, seconds)
-	if err != nil {
-		return handleErr(err, fields)
-	}
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, dump.Filename))
-	_, err = w.Write(dump.Data)
-	return err
 }
 
 func (h *Handler) serverUnlockSSH(w http.ResponseWriter, r bunrouter.Request) error {

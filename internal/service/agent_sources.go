@@ -40,9 +40,9 @@ func (s *Service) ListAgentSources() ([]models.AgentSource, error) {
 // binary directly from vpn-admin's own filesystem, and image is a Docker image
 // run as a container on the server. cacheLocally is ignored (forced false) for
 // path (nothing to cache) and image (Docker pulls it itself).
-func (s *Service) CreateAgentSource(name, url, path, image string, cacheLocally, userspace bool) (*models.AgentSource, error) {
+func (s *Service) CreateAgentSource(name, url, path, image string, cacheLocally bool) (*models.AgentSource, error) {
 	debugOp("CreateAgentSource").Str("name", name).Msg("creating agent source")
-	cacheLocally, userspace, err := validateAgentSourceInput(name, url, path, image, cacheLocally, userspace)
+	cacheLocally, err := validateAgentSourceInput(name, url, path, image, cacheLocally)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,6 @@ func (s *Service) CreateAgentSource(name, url, path, image string, cacheLocally,
 		Path:         path,
 		Image:        image,
 		CacheLocally: cacheLocally,
-		Userspace:    userspace,
 	}
 	if err := s.store.AgentSources().Set(src); err != nil {
 		return nil, err
@@ -68,7 +67,7 @@ func (s *Service) CreateAgentSource(name, url, path, image string, cacheLocally,
 // cached binary is dropped best-effort — the cache is keyed by ID, so otherwise
 // a changed URL would keep serving the stale cached binary until a manual
 // refresh.
-func (s *Service) UpdateAgentSource(id, name, url, path, image string, cacheLocally, userspace bool) (*models.AgentSource, error) {
+func (s *Service) UpdateAgentSource(id, name, url, path, image string, cacheLocally bool) (*models.AgentSource, error) {
 	debugOp("UpdateAgentSource").Str("agent_source_id", id).Str("name", name).Msg("updating agent source")
 	sID, err := uuid.Parse(id)
 	if err != nil {
@@ -79,7 +78,7 @@ func (s *Service) UpdateAgentSource(id, name, url, path, image string, cacheLoca
 		return nil, err
 	}
 
-	cacheLocally, userspace, err = validateAgentSourceInput(name, url, path, image, cacheLocally, userspace)
+	cacheLocally, err = validateAgentSourceInput(name, url, path, image, cacheLocally)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +96,6 @@ func (s *Service) UpdateAgentSource(id, name, url, path, image string, cacheLoca
 		Path:         path,
 		Image:        image,
 		CacheLocally: cacheLocally,
-		Userspace:    userspace,
 	}
 	if err := s.store.AgentSources().Set(updated); err != nil {
 		return nil, err
@@ -105,12 +103,11 @@ func (s *Service) UpdateAgentSource(id, name, url, path, image string, cacheLoca
 	return updated, nil
 }
 
-// validateAgentSourceInput checks a create/update's fields and normalizes the
-// two flags that only apply to some source kinds: cacheLocally (URL only) and
-// userspace (URL/Path only, not a Docker image). Returns the normalized flags.
-func validateAgentSourceInput(name, url, path, image string, cacheLocally, userspace bool) (bool, bool, error) {
+// validateAgentSourceInput checks a create/update's fields and normalizes
+// cacheLocally, which only applies to a URL source. It returns the normalized flag.
+func validateAgentSourceInput(name, url, path, image string, cacheLocally bool) (bool, error) {
 	if len(name) == 0 {
-		return false, false, fmt.Errorf("agent source name is required")
+		return false, fmt.Errorf("agent source name is required")
 	}
 	set := 0
 	for _, v := range []string{url, path, image} {
@@ -119,20 +116,15 @@ func validateAgentSourceInput(name, url, path, image string, cacheLocally, users
 		}
 	}
 	if set == 0 {
-		return false, false, fmt.Errorf("agent source requires a URL, a local file path or a Docker image")
+		return false, fmt.Errorf("agent source requires a URL, a local file path or a Docker image")
 	}
 	if set > 1 {
-		return false, false, fmt.Errorf("agent source must have exactly one of a URL, a local file path or a Docker image")
+		return false, fmt.Errorf("agent source must have exactly one of a URL, a local file path or a Docker image")
 	}
 	if len(path) > 0 || len(image) > 0 {
 		cacheLocally = false
 	}
-	// Userspace only applies to a URL/Path (systemd) source — a Docker image is
-	// inherently the userspace agent.
-	if len(image) > 0 {
-		userspace = false
-	}
-	return cacheLocally, userspace, nil
+	return cacheLocally, nil
 }
 
 // DeleteAgentSource removes a saved deploy preset, and its cached binary

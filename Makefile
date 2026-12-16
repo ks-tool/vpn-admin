@@ -12,9 +12,11 @@ server: frontend host-agents
 	@echo 'Build server ...'
 	@CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build $(GO_BUILD_FLAGS) cmd/vpn-admin.go
 
+# The SPA built by `npm run dev` is served from another origin, which has to
+# be allowed to call the API with its cookies; a deployment needs no origin.
 .PHONY: run-server
 run-server: frontend host-agents
-	@go run cmd/vpn-admin.go
+	@VPN_ADMIN_CORS_ORIGINS='http://localhost:5173,http://127.0.0.1:5173' go run cmd/vpn-admin.go
 
 .PHONY: desktop
 desktop: host-agents

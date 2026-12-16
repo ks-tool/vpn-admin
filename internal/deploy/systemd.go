@@ -36,28 +36,17 @@ var systemdUnit []byte
 const (
 	remoteBinPath  = "/usr/local/bin/vpn-agent"
 	remoteUnitPath = "/etc/systemd/system/vpn-agent.service"
-	remoteEnvPath  = "/etc/vpn-agent/vpn-agent.env"
+	remoteEnvPath  = "/var/lib/vpn-agent/vpn-agent.env"
 	remoteDBPath   = "/var/lib/vpn-agent"
 )
 
-// deploySystemd installs the kernel agent as a systemd unit: it gets the binary
-// onto the host (per src.CacheLocally — see models.AgentSource), uploads the
-// unit, the env file and (if configured) the mTLS certificates, then enables
-// and restarts the service. The kernel agent drives the AmneziaWG kernel module
-// (amneziawg-dkms), so a pre-check verifies the module is present first.
+// deploySystemd installs the agent as a systemd unit: it gets the binary onto
+// the host (per src.CacheLocally — see models.AgentSource), uploads the unit,
+// the env file and (if configured) the mTLS certificates, then enables and
+// restarts the service. What a host needs for a VPN — a kernel module, for
+// one — is each provider's to check when it is deployed; the agent itself
+// needs nothing beyond the unit.
 func deploySystemd(ctx context.Context, client *ssh.Client, sudo sshclient.Sudo, srv models.Server, src models.AgentSource, step stepFunc, failed failFunc) error {
-	// The kernel agent needs the AmneziaWG kernel module (amneziawg-dkms).
-	// Pre-check it's present so a missing module fails fast with an actionable
-	// message instead of the agent later crash-looping. Skipped for a userspace
-	// source (src.Userspace): the userspace agent (vpn-agent-userspace) runs over
-	// systemd too and needs no kernel module — its whole point.
-	if !src.Userspace {
-		step("check_kernel_module").Msg("deploy step")
-		if _, err := sshclient.RunAs(client, sudo, "modinfo amneziawg"); err != nil {
-			return failed("check_kernel_module", fmt.Errorf("AmneziaWG kernel module (amneziawg-dkms) not found on %s — install it, mark the source as the userspace agent, or deploy the userspace agent via a Docker image source: %w", srv.SSH.Host, err))
-		}
-	}
-
 	step("upload_binary").Msg("deploy step")
 	switch {
 	case len(src.Path) > 0:

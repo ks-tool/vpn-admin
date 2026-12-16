@@ -29,8 +29,6 @@ import (
 	"time"
 	"uuid"
 
-	awgmodels "github.com/ks-tool/vpn-agent/v2/providers/awg/models"
-
 	"github.com/ks-tool/vpn-admin/internal/agentclient"
 	"github.com/ks-tool/vpn-admin/internal/sshclient"
 	"github.com/ks-tool/vpn-admin/models"
@@ -68,10 +66,9 @@ func (s *Service) agentClientFor(srv *models.Server) (*agentclient.Client, *sshc
 // briefly lag a connection that has just died (agent host rebooted, sshd
 // restarted, network dropped the session). In that window agentClientFor →
 // Manager.Ensure hands back a tunnel whose very next request fails with a bare
-// io.EOF from the dead SSH mux — surfacing as e.g.
-// `PUT /interfaces: Put "http://127.0.0.1:8080/interfaces": EOF` — instead of
-// being transparently reconnected. Every mutation routed through here
-// (PUT/DELETE /interfaces, PATCH /metrics) is idempotent, so we recover by
+// io.EOF from the dead SSH mux instead of being transparently reconnected.
+// Every mutation routed through here (resource PUT/DELETE and settings PATCH)
+// is idempotent, so we recover by
 // forcing a fresh dial (Manager.Open, which closes the stale tunnel first) and
 // retrying once; by then Alive() has flipped and Ensure yields a live tunnel.
 //
@@ -84,32 +81,13 @@ func (s *Service) agentClientFor(srv *models.Server) (*agentclient.Client, *sshc
 // (the context-deadline-exceeded case below), where a single shared context
 // would leave the retry no time to run.
 func (s *Service) callAgent(srv *models.Server, op func(context.Context, *agentclient.Client) error) error {
-	return s.callAgentTimeout(srv, pushTimeout, true, op)
-}
-
-// callAgentTimeout is callAgent with a caller-chosen per-attempt timeout, for
-// the rare op that legitimately runs longer than the default pushTimeout — a
-// CPU/trace profile blocks for its sampling window (see GetServerProfile). Same
-// transport setup and single tunnel-reopen retry; each attempt gets its own
-// fresh timeout via callOnce.
-//
-// retryOnTimeout controls whether a context.DeadlineExceeded counts as a dead
-// tunnel worth reopening-and-retrying. True for the fast default requests
-// (callAgent), where a timeout almost always means a silently-dead socket. It
-// MUST be false for a deliberately-long op like a timed profile: there a
-// deadline means the profile genuinely ran past its budget, not a dead tunnel,
-// and retrying would re-run the whole sampling (double overhead, and for a CPU
-// profile a "cpu profiling already in use" error from the still-unwinding first
-// attempt). The hard drop signals (EOF/ErrClosed/channel-open) always retry.
-func (s *Service) callAgentTimeout(srv *models.Server, timeout time.Duration, retryOnTimeout bool, op func(context.Context, *agentclient.Client) error) error {
 	client, tunnel, err := s.agentClientFor(srv)
 	if err != nil {
 		return err
 	}
 
-	err = callOnce(client, timeout, op)
-	dropped := tunnelDroppedHard(err) || (retryOnTimeout && errors.Is(err, context.DeadlineExceeded))
-	if err == nil || !srv.Agent.TLS.IsZero() || !dropped {
+	err = callOnce(client, pushTimeout, op)
+	if err == nil || !srv.Agent.TLS.IsZero() || !tunnelDropped(err) {
 		return err
 	}
 
@@ -124,7 +102,7 @@ func (s *Service) callAgentTimeout(srv *models.Server, timeout time.Duration, re
 	if reErr != nil {
 		return err
 	}
-	return callOnce(client, timeout, op)
+	return callOnce(client, pushTimeout, op)
 }
 
 // callOnce runs op against client under a fresh timeout context.
@@ -149,16 +127,6 @@ func callOnce(client *agentclient.Client, timeout time.Duration, op func(context
 // every op routed through callAgent is a fast, small request. Reopening the
 // tunnel and retrying recovers it instead of surfacing a bare timeout.
 func tunnelDropped(err error) bool {
-	return tunnelDroppedHard(err) || errors.Is(err, context.DeadlineExceeded)
-}
-
-// tunnelDroppedHard is the subset of tunnelDropped that unambiguously means the
-// connection is gone — an EOF/ErrClosed from the SSH mux or a channel-open torn
-// down mid-flight — as opposed to a mere deadline. Callers running a
-// deliberately-long op (a timed profile) use this instead of tunnelDropped so a
-// legitimate overrun isn't mistaken for a dead tunnel and re-run (see
-// callAgentTimeout's retryOnTimeout).
-func tunnelDroppedHard(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -171,14 +139,15 @@ func tunnelDroppedHard(err error) bool {
 	if strings.Contains(err.Error(), "unexpected packet in response to channel open") {
 		return true
 	}
-	return errors.Is(err, io.EOF) ||
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, net.ErrClosed)
 }
 
 // pingAgent confirms srv's agent HTTP daemon actually answers, used by
 // ServerAgentStatus. The provider-neutral manifest endpoint works whether or
-// not the legacy AWG API is configured and has no metrics-collector dependency.
+// is available and has no metrics-collector dependency.
 func (s *Service) pingAgent(srv *models.Server) error {
 	return s.callAgent(srv, func(ctx context.Context, c *agentclient.Client) error {
 		_, err := c.Manifest(ctx)
@@ -237,12 +206,8 @@ func (s *Service) GetServerMetrics(serverID string) (*agentmodels.SystemSnapshot
 	return snap, nil
 }
 
-func (s *Service) serverAndInterface(serverID, interfaceID string) (*models.Server, *models.Interface, error) {
+func (s *Service) serverAndInterface(serverID, interfaceID string) (*models.Server, *models.Resource, error) {
 	sID, err := uuid.Parse(serverID)
-	if err != nil {
-		return nil, nil, err
-	}
-	ifaceID, err := uuid.Parse(interfaceID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -250,33 +215,40 @@ func (s *Service) serverAndInterface(serverID, interfaceID string) (*models.Serv
 	if err != nil {
 		return nil, nil, err
 	}
-	iface, err := s.store.Servers().Interfaces(sID).Get(ifaceID)
+	iface, err := s.store.Resources(sID).Get(interfaceID)
+	if err == nil && iface.Kind != "Interface" {
+		return nil, nil, invalidInput("resource %q is not an interface", interfaceID)
+	}
 	return srv, iface, err
 }
 
-func (s *Service) GetServerInterfaceMetrics(serverID, interfaceID string) (*awgmodels.InterfaceSnapshot, error) {
+// GetServerInterfaceMetrics fetches the metrics the interface's provider
+// keeps for it, in the shape every provider shares: peers are named by their
+// Peer resource or by the Link that created them.
+func (s *Service) GetServerInterfaceMetrics(serverID, interfaceID string) (*models.ResourceMetrics, error) {
 	srv, iface, err := s.serverAndInterface(serverID, interfaceID)
 	if err != nil {
 		return nil, err
 	}
-	var snap *awgmodels.InterfaceSnapshot
+	var report *models.ResourceMetrics
 	err = s.callAgent(srv, func(ctx context.Context, c *agentclient.Client) error {
 		var mErr error
-		snap, mErr = c.InterfaceMetrics(ctx, iface.Interface)
+		report, mErr = c.ResourceMetrics(ctx, providerFromAPIVersion(iface.APIVersion), iface.Kind, iface.Name)
 		return mErr
 	})
-	return snap, err
+	return report, err
 }
 
-func (s *Service) GetServerInterfaceMetricsHistory(serverID, interfaceID string) (*awgmodels.InterfaceHistory, error) {
+// GetServerInterfaceMetricsHistory fetches the retained samples of the same peers.
+func (s *Service) GetServerInterfaceMetricsHistory(serverID, interfaceID string) (*models.ResourceMetricsHistory, error) {
 	srv, iface, err := s.serverAndInterface(serverID, interfaceID)
 	if err != nil {
 		return nil, err
 	}
-	var history *awgmodels.InterfaceHistory
+	var history *models.ResourceMetricsHistory
 	err = s.callAgent(srv, func(ctx context.Context, c *agentclient.Client) error {
 		var mErr error
-		history, mErr = c.InterfaceMetricsHistory(ctx, iface.Interface)
+		history, mErr = c.ResourceMetricsHistory(ctx, providerFromAPIVersion(iface.APIVersion), iface.Kind, iface.Name)
 		return mErr
 	})
 	return history, err
@@ -309,7 +281,7 @@ func (s *Service) GetServerMetricsHistory(serverID string) (*agentmodels.SystemH
 // serverID and persists the desired state on the server record so it's
 // re-applied by SyncServer (e.g. after a redeploy, which starts the agent's
 // collector back up enabled by default).
-func (s *Service) SetServerMonitoring(serverID string, enabled bool) (*models.Server, error) {
+func (s *Service) SetServerMonitoring(serverID string, enabled bool) (*models.ServerView, error) {
 	sID, err := uuid.Parse(serverID)
 	if err != nil {
 		return nil, err
@@ -329,7 +301,7 @@ func (s *Service) SetServerMonitoring(serverID string, enabled bool) (*models.Se
 	if err := s.store.Servers().Set(srv); err != nil {
 		return nil, err
 	}
-	return srv, nil
+	return s.serverView(sID)
 }
 
 // mtlsHTTPClient builds an *http.Client that presents tlsCfg.Client's

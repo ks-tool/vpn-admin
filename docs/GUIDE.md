@@ -25,12 +25,14 @@ current UI.
 - [Network Graph and tunnels](#network-graph-and-tunnels)
   - [Creating and deleting a connection](#creating-and-deleting-a-connection)
   - [Chains with multiple nodes](#chains-with-multiple-nodes)
+  - [An unmanaged device as an exit node](#an-unmanaged-device-as-an-exit-node)
   - [Moving a tunnel](#moving-a-tunnel)
 - [Installing the agent and providers](#installing-the-agent-and-providers)
   - [OCI registries and local binaries](#oci-registries-and-local-binaries)
   - [Independent provider installation](#independent-provider-installation)
   - [Managed host requirements](#managed-host-requirements)
   - [Firewall and upgrading from awg-agent](#firewall-and-upgrading-from-awg-agent)
+  - [Upgrading the agent and providers](#upgrading-the-agent-and-providers)
 - [Provider interfaces](#provider-interfaces)
 - [Users and client peers](#users-and-client-peers)
   - [Importing wg-quick / awg-quick](#importing-wg-quick--awg-quick)
@@ -93,9 +95,11 @@ method shown in older instructions. Authentication applies only to standalone mo
 | `VPN_ADMIN_TLS_CERT` / `VPN_ADMIN_TLS_KEY` | Static TLS certificate and private key for HTTPS. |
 | `VPN_ADMIN_AUTOCERT_DOMAINS` | Comma-separated Let's Encrypt domains; mutually exclusive with a static certificate and requires reachable port 80. |
 | `VPN_ADMIN_AUTOCERT_CACHE_DIR` | ACME cache; defaults to `~/.vpn-admin/acme`. |
+| `VPN_ADMIN_CORS_ORIGINS` | Comma-separated origins allowed to call the API with their cookies, for a development server that serves the SPA from another origin. Empty by default: the SPA and the API share an origin and no other one is allowed. `make run-server` sets it to the Vite dev server. |
 | `VPN_ADMIN_PLUGINS_DIR` | Directory containing external deployment plugin manifests; defaults to `~/.vpn-admin/plugins`. |
 
-Legacy variables with the `AWG_ADMIN_` prefix are accepted as fallbacks. Main paths:
+Legacy variables with the `AWG_ADMIN_` prefix are accepted as fallbacks. Over TLS the session cookie is `Secure` and is never
+sent over plain HTTP. Main paths:
 
 | Path | Contents |
 |---|---|
@@ -119,20 +123,24 @@ important to distinguish the two independent extension mechanisms.
 - stores desired `Resource` objects and provider registrations under `VPN_AGENT_DB`;
 - starts each provider as a child process, restarts it after failure and stops it during shutdown;
 - watches `providers.d`, loads and unloads providers without an agent restart, and restarts only the provider whose registration changed;
-- obtains manifests and JSON schemas through the provider API;
-- reconciles resources and participates in link `prepare`/`commit`/`delete`;
-- exposes host info, system metrics and ICMP latency.
+- receives each provider's resource definitions and JSON schemas when the provider registers as its plugin;
+- owns the desired state of every resource: stores it, raises its generation on each change and asks the provider to reconcile;
+- participates in link `prepare`/`commit`/`delete`, and lets a commit bring only a route connector that a provider registered on the host declared;
+- exposes host info, system metrics, ICMP latency and provider-neutral resource metrics.
 
 A provider is an independent optional component. The admin knows only its artifact URL and the standard command
 `vpn-provider-<name> deploy --config <file>`. Provider-specific `options` are opaque to the admin. The provider installs its
 core/dependencies and writes its registration; there is no provider-name switch or provider import in the admin. Systemd runs
-only `vpn-agent`; there are no separate provider unit files. AWG, Xray and Hysteria 2 share the same deploy and HTTP runtime.
+only `vpn-agent`; there are no separate provider unit files. AWG, Xray and Hysteria 2 share the same deploy and plugin runtime.
 
-With `discover: true`, the agent reads definitions through the provider's `GET /v1/manifest`. A static registration can embed
-definitions directly. Resource schemas use domain versions such as `awg.ks-tool.dev/v1`, `xray.ks-tool.dev/v1` and
-`hysteria2.ks-tool.dev/v1`. The admin caches each full `ResourceDefinition` as `<apiVersion>.<kind>.spec` after replacing `/`
-with `__`. Cached schemas drive forms both online and offline; a live manifest refreshes them in the background. Health checks
-always use the live agent, never the cached manifest. Providers normally listen on loopback; remote registrations must use mTLS.
+A provider connects to the agent over its Unix socket as a plugin (plugin protocol `v3`) and registers its definitions with
+the agent. The agent is the only owner of desired state: when a provider has to change it itself — a generated public key, a
+revocation — it returns the new spec and the agent applies it as one change. A provider keeps only what belongs to it: keys,
+cores, firewall and link records. A provider built for an older plugin protocol is listed with an error in
+`/v2/providers/manifest` until it is redeployed. Resource schemas use domain versions such as `awg.ks-tool.dev/v1`,
+`xray.ks-tool.dev/v1` and `hysteria2.ks-tool.dev/v1`. The admin caches each full `ResourceDefinition` as
+`<apiVersion>.<kind>.spec` after replacing `/` with `__`. Cached schemas drive forms both online and offline; a live manifest
+refreshes them in the background. Health checks always use the live agent, never the cached manifest.
 
 The AWG provider selects its kernel backend when `modinfo amneziawg` or `modinfo wireguard` succeeds, and otherwise uses
 `amneziawg-go`. The `userspace` installation option, `--userspace` flag or `VPN_PROVIDER_AWG_USERSPACE=true` forces userspace.
@@ -144,7 +152,6 @@ Agent settings come from environment variables and equivalent flags; flags take 
 | `VPN_AGENT_ADDR` | HTTP listen address; defaults to `127.0.0.1:8080`. |
 | `VPN_AGENT_DB` | Directory for resources, providers.d and history; defaults to `~/.vpn-agent`, while pack uses `/var/lib/vpn-agent`. |
 | `VPN_AGENT_TLS_CERT` / `VPN_AGENT_TLS_KEY` / `VPN_AGENT_TLS_CLIENT_CA` | All three files together enable mTLS. |
-| `VPN_AGENT_LEGACY_PROXY` | Loopback AWG provider URL for the legacy API and interface metrics; pack uses `http://127.0.0.1:9091`. |
 | `VPN_AGENT_METRICS_INTERVAL` | System metrics and ICMP probe interval; defaults to `45s`. |
 | `VPN_AGENT_LOG_LEVEL` | Logging level; defaults to `info`. |
 
@@ -195,6 +202,10 @@ Creating a record does not prove connectivity: SSH errors surface during later o
 A server created by this form belongs to the current agent-based inventory and is automatically projected into Topology with
 the same UUID. Its interfaces appear in Network Graph. Manage panel uses the agent and installed providers for every server.
 
+Server records returned by the HTTP API and the desktop bindings carry no secrets: an uploaded SSH key and the SSH password
+are only reported as present, and the agent's TLS private keys stay in the database. An edit that sends no credential keeps the
+stored one.
+
 ### SSH and mTLS
 
 Supported authentication methods are:
@@ -204,11 +215,17 @@ Supported authentication methods are:
 - an SSH password for normal connections, but **not for the pack host target**.
 
 A protected key's passphrase is requested on first use and kept only in process memory. “Use for all connections” applies it as
-a fallback to other servers. SSH host keys are not currently checked against `known_hosts`.
+a fallback to other servers.
+
+The server's SSH host key is recorded on the first connection, and every later connection has to present the same key. A server
+presenting another key is not connected to — neither for the agent tunnel nor for a deployment — and the admin shows both
+fingerprints. Once the new key has been checked on the server itself, **Record the key the server presents** under
+**Manage panel → Information** replaces the recorded key. Changing a server's SSH host or port starts the recording anew.
 
 By default, the agent listens on `127.0.0.1:8080` and the admin connects through a long-lived SSH tunnel. **Generate TLS**
 creates a CA, server certificate and client certificate; subsequent communication uses direct mTLS to the agent address. TLS
-material is stored in the admin database and sent to the agent during pack deployment.
+material is stored in the admin database and sent to the agent during pack deployment. It is never returned by the API: server
+responses only report that TLS is configured.
 
 ### Location and coordinates
 
@@ -273,6 +290,37 @@ links. Tables and marks derive from link IDs rather than one shared global value
 Providers manage their own firewalls through firewalld, ufw or iptables during reconciliation. VPN Admin does not require you
 to repeat the manual v1 command examples.
 
+### An unmanaged device as an exit node
+
+A peer no agent manages, such as a router you configure yourself, can be the exit node of its interface. Set **unmanagedDevice**
+on the peer. The AWG provider gives the peer the default route among the interface's peers and adds a rule that sends everything
+the tunnel brings back out through it. Every client whose configuration sends all its traffic into the tunnel (`AllowedIPs =
+0.0.0.0/0`) leaves through the device. A client that narrows `AllowedIPs` sends only those ranges through the tunnel and keeps
+its own route to everything else.
+
+Limits:
+
+- one unmanaged device per interface;
+- the device does not combine with a link that sends the interface's traffic on to a next node;
+- a disabled device stops routing until it is enabled again;
+- IPv4 only.
+
+The device is configured by hand from the peer's **Render client configuration** action. For an unmanaged device the result
+differs from a user's configuration:
+
+- `AllowedIPs` is the network of the interface, such as `10.0.0.0/24`, unless you pass your own: the device forwards what the
+  tunnel brings without sending what it originates into the tunnel;
+- `PersistentKeepalive` is 25 unless the peer sets it;
+- `PostUp` and `PostDown` turn forwarding on and masquerade the tunnel network out of the device's other interfaces.
+
+The hooks are written for wg-quick. A system that does not use wg-quick, OpenWrt for instance, needs the same settings its own
+way: the peer reaches the interface's network, and traffic from the tunnel is forwarded to the WAN zone and masqueraded there.
+AmneziaWG needs its support on the device; a plain WireGuard client cannot connect to an obfuscated interface.
+
+> **unmanaged** means different things for a peer, an interface and a server. An unmanaged device is a peer without an agent. An
+> unmanaged interface is a WireGuard device the provider found on the server without a stored configuration. A server shown
+> as unmanaged is inventory migrated from v1 that a v2 agent has not adopted yet.
+
 ### Moving a tunnel
 
 An existing route can be changed without manually deleting and recreating it:
@@ -319,10 +367,11 @@ without a version. For official GHCR, providers are discovered from `providers/<
 a private registry must support OCI `_catalog` for automatic listing.
 
 Each provider is installed independently of the agent. The generic admin pack downloads the selected binary and invokes
-`deploy --config`; the provider owns all further installation work. AWG accepts `{"userspace": true}`. Xray and Hysteria 2 accept
-optional `coreArtifact` and `coreSHA256` overrides; their built-in releases use pinned, checksum-verified core downloads. No
-admin rebuild is needed for a third-party provider implementing the same command and resource API. The **−** button removes a
-provider registration. Installed names and versions come from `/v1/manifest`.
+`deploy --config`; the provider owns all further installation work. **Deploy options** takes the options as a JSON object and
+hands them to the provider's pack unchanged; leave it empty for the defaults. AWG accepts `{"userspace": true}`. Xray and
+Hysteria 2 accept optional `coreArtifact` and `coreSHA256` overrides; their built-in releases use pinned, checksum-verified core
+downloads. No admin rebuild is needed for a third-party provider implementing the same command and plugin protocol. The **−**
+button removes a provider registration. Installed names and versions come from `/v2/providers/manifest`.
 
 Operations are asynchronous: the UI polls deployment status and shows the current step or error. After success, the admin syncs
 the server's inventory. The agent does not install providers or invoke pack itself.
@@ -352,6 +401,27 @@ When installing the new `vpn-agent`, the pack first stops the legacy `awg-agent.
 readiness, the old unit and `/usr/local/bin/awg-agent` are removed. The upgrade is therefore performed from Manage panel, with
 no manual server commands.
 
+### Upgrading the agent and providers
+
+The agent and its providers speak a plugin protocol that changes together. Upgrade in this order:
+
+1. Install the new agent **and** every provider on each host. A provider built for an older protocol is refused by the agent: it
+   appears with an error in the manifest and its resources keep their last state until the provider is redeployed.
+2. Upgrade the admin. The HTTP API between the admin and the agent stays `v2`; an older admin loses interface metrics against
+   the new agent until it is upgraded.
+
+What changes for an existing installation:
+
+- **AWG interface `listen`** is part of the provider's schema and defaults to `51820`; existing interfaces keep their port.
+- **Server records** no longer contain the uploaded SSH key, the SSH password or the agent's TLS private keys. A script that read
+  them from `GET /servers` needs another source.
+- **SSH host keys** are recorded on the first connection after the upgrade. A server whose key then changes is refused until the
+  new key is recorded explicitly.
+- **Migrated keys.** Once the provider confirms it holds a migrated private or preshared key, the admin deletes its own copy. If
+  the provider's state is lost later, the key can only be replaced by rotation, not restored.
+- **CORS.** A standalone server no longer answers arbitrary origins; set `VPN_ADMIN_CORS_ORIGINS` when the SPA is served from
+  another origin.
+
 ## Provider interfaces
 
 The **Interfaces** tab combines `Interface` resources from every provider in the agent manifest. Each interface shows
@@ -369,14 +439,17 @@ Built-in profiles:
 - **Xray** — VLESS over TCP or WebSocket, optional TLS with an existing or automatically generated self-signed certificate.
   Each `Peer` owns a UUID secret; `renderClientConfig` returns a VLESS URI. `coreArtifact`/`coreSHA256` can replace the pinned
   Xray-core download with a trusted mirror.
-- **Hysteria 2** — QUIC/UDP listeners, TLS and `userpass` authentication. Each `Peer` owns a generated password and returns a
-  `hysteria2://` URI. Generated self-signed certificates set `insecure=1` in the URI; install a trusted certificate for production.
+- **Hysteria 2** — QUIC/UDP listeners and TLS; a user authenticates as `user:password`. Each `Peer` owns a generated password
+  and returns a `hysteria2://` URI. The core asks the provider, over HTTP on the loopback address, whether a user may connect:
+  its configuration holds no users, and adding, changing or revoking one takes effect at once, without restarting the server.
+  Generated self-signed certificates set `insecure=1` in the URI; install a trusted certificate for production.
 
 Xray and Hysteria 2 interfaces are logical listeners, not OS network interfaces. Their core processes run under the provider,
 which in turn is supervised by `vpn-agent`. Same-protocol links work between nodes. Local `route` links connect different
 providers on one host: the target supplies a connector, while the source uses SOCKS5 for proxy protocols or a dedicated
-policy-routing table and TUN for AWG. `route` is rejected between different hosts. One outgoing link is allowed per proxy
-listener; user peers are preserved when link peers are added.
+policy-routing table and TUN for AWG. An AWG interface with such a link drops what it receives while the connector is down or
+being replaced, instead of sending it out through the host's own default route. `route` is rejected between different hosts.
+One outgoing link is allowed per proxy listener; user peers are preserved when link peers are added.
 
 The e2e suite verifies five-node Xray and Hysteria 2 chains plus an eight-node mixed chain with 13 links and real HTTP traffic:
 `make -C agent test-provider-e2e` (Docker, `/dev/net/tun` and `NET_ADMIN`).
@@ -478,14 +551,15 @@ plugins directory.
 - **Peers** — online state, rx+tx activity and a sparkline for each peer.
 
 The agent collects system metrics every 45 seconds by default (`VPN_AGENT_METRICS_INTERVAL`) and retains up to 48 hours with a
-disk checkpoint. The AWG provider separately collects peer rx/tx/handshake (`VPN_PROVIDER_AWG_METRICS_INTERVAL`). Their APIs are
-not merged:
+disk checkpoint. Peer traffic comes from the provider that owns the interface, in a shape common to all providers: each entry
+names the Peer resource or the Link it belongs to and carries rx/tx counters, the last activity and the provider's own judgment
+of whether the peer is online. The admin reads both from the agent:
 
 ```text
-GET /metrics                         system, also supports ?fmt=prom
-GET /metrics/history                 system history
-GET /metrics/{interface}             interface and peers
-GET /metrics/{interface}/history     interface history
+GET /metrics                                                     system, also supports ?fmt=prom
+GET /metrics/history                                             system history
+GET /v2/providers/{provider}/resources/{kind}/{name}/metrics     one resource, usually an Interface
+GET /v2/providers/{provider}/resources/{kind}/{name}/metrics/history
 ```
 
 The agent sends ICMP probes to tunnel peers' `probeAddress`, retains successful RTTs for 15 minutes and computes **p95**. Up to
@@ -501,8 +575,7 @@ Map arrow colors:
 The arrow tooltip shows the route and numeric p95. Missing ICMP replies do not create an artificially high latency: failed probes
 simply do not enter the percentile.
 
-Monitoring and profiling APIs remain available (`PATCH /servers/:id/monitoring`, `PATCH /servers/:id/profiling`,
-`GET /servers/:id/profile`), but the old v1 switches are not part of the current Manage panel.
+Monitoring can be switched per server with `PATCH /servers/:id/monitoring`.
 
 ## Settings, security and backups
 
@@ -561,15 +634,18 @@ groups:
 | `/links/*` | Provider links: list/create/apply/move/delete. |
 | `/artifacts/*`, `/registry-sources/*` | OCI tags, provider catalog and saved registries. |
 | `/users/*` | Global users and provider peers. |
-| `/tunnels/*` | Compatibility with the old two-node model; use Graph/links for new routes. |
 
 All operational routes except login/logout require a standalone session. Moving uses `PUT /links/:linkID` and
 `PUT /topology/connections/:connectionID`; plugin service creation uses `POST /topology/services`.
 
 ## Troubleshooting
 
-- **The server is yellow on the map, but SSH works.** Check that the agent is running, the AWG provider appears in
-  `/v1/manifest`, and migrated resources have left Pending/Unmanaged.
+- **The server is yellow on the map, but SSH works.** Check that the agent is running, the providers appear without an error in
+  `/v2/providers/manifest`, and migrated resources have left Pending/Unmanaged.
+- **SSH_HOST_KEY_MISMATCH.** The server presented another SSH host key than the one recorded on its first connection and was not
+  connected to. Check the fingerprint on the server itself before recording the new key; see *SSH and mTLS*.
+- **A provider is listed with a protocol error.** It was built for an older plugin protocol. Redeploy it from **Manage panel →
+  Agent**.
 - **No coordinates.** Check Location and `locationError`. If the city is absent from Atlas, clear Location and enter both
   coordinates manually. If the network is unavailable, a previously saved `datacenter-atlas.json` is used.
 - **No providers from a private registry.** Check `_catalog`, credentials and prefix. Alternatively, enter provider/repository

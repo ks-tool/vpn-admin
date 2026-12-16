@@ -18,6 +18,8 @@ package deploy
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -33,7 +35,22 @@ import (
 	"github.com/horchestra/pack/pkg/target"
 	"github.com/ks-tool/vpn-admin/models"
 	vpnagentpack "github.com/ks-tool/vpn-admin/pack/vpn-agent"
+	"golang.org/x/crypto/ssh"
 )
+
+// packTestHostKey is a pinned host key for a server a pack test deploys to.
+func packTestHostKey(t *testing.T) string {
+	t.Helper()
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey, err := ssh.NewPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey)))
+}
 
 func TestAgentPackValues(t *testing.T) {
 	srv := models.Server{Agent: models.Agent{Address: "127.0.0.1:8080", TLS: &models.AgentTLS{
@@ -105,13 +122,6 @@ func TestPackArtifactURL(t *testing.T) {
 	}
 }
 
-func TestPackFirewallRules(t *testing.T) {
-	rules := packFirewallRules([]string{"awg0", "", "awg1", "awg0"})
-	if len(rules) != 2 || rules[0] != "i:awg0" || rules[1] != "i:awg1" {
-		t.Fatalf("firewall rules = %#v", rules)
-	}
-}
-
 func TestHostAgents(t *testing.T) {
 	checksums := map[string]string{
 		"pack-host-agent-linux-amd64": "6f36ccaa26bdb2adb40291742234368982ca0afe966b778a4a2ccf608d6e49d5",
@@ -130,6 +140,7 @@ func TestHostAgents(t *testing.T) {
 }
 
 func TestApplyPackUsesHostTarget(t *testing.T) {
+	hostKey := packTestHostKey(t)
 	original := embeddedPackApply
 	t.Cleanup(func() { embeddedPackApply = original })
 	called := 0
@@ -171,8 +182,15 @@ func TestApplyPackUsesHostTarget(t *testing.T) {
 		}
 		hosts := env["hosts"].(map[string]any)
 		server := hosts["server"].(map[string]any)
-		if server["host"] != "192.0.2.1" || server["insecure"] != true {
+		if server["host"] != "192.0.2.1" {
 			t.Fatalf("unexpected host: %#v", server)
+		}
+		if _, insecure := server["insecure"]; insecure {
+			t.Fatalf("the host target must verify the server's host key: %#v", server)
+		}
+		knownHosts, err := os.ReadFile(server["knownhosts"].(string))
+		if err != nil || string(knownHosts) != "192.0.2.1 "+hostKey+"\n" {
+			t.Fatalf("known hosts = %q, %v", knownHosts, err)
 		}
 		keys := env["keys"].(map[string]any)
 		placement := keys["vpn-agent"].(map[string]any)
@@ -184,9 +202,8 @@ func TestApplyPackUsesHostTarget(t *testing.T) {
 		if !ok || len(packages) != 0 {
 			t.Fatalf("packages key must be explicit: %#v", placement)
 		}
-		firewall := placement["firewall"].([]any)
-		if len(firewall) != 1 || firewall[0] != "i:awg0" {
-			t.Fatalf("unexpected firewall placement: %#v", placement)
+		if _, ok := placement["firewall"]; ok {
+			t.Fatalf("nothing places firewall rules anymore: %#v", placement)
 		}
 		identity, err := os.ReadFile(server["identity"].(string))
 		if err != nil || string(identity) != "private-key" {
@@ -202,19 +219,60 @@ func TestApplyPackUsesHostTarget(t *testing.T) {
 		}
 		return nil
 	}
-	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", KeyData: "private-key"}, Agent: models.Agent{TLS: &models.AgentTLS{
+	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", KeyData: "private-key", HostKey: hostKey}, Agent: models.Agent{TLS: &models.AgentTLS{
 		CA: models.CertKeyPair{Certificate: "ca-data"},
 	}}}
 	values, credentials, err := agentPackValues(srv, "oci://ghcr.io/ks-tool/vpn-agent:v1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := packRelease{name: "vpn-agent", step: "agent", binary: "vpn-agent", pack: &vpnagentpack.Config{}, values: values, credentials: credentials, firewall: []string{"i:awg0"}}
+	item := packRelease{name: "vpn-agent", step: "agent", binary: "vpn-agent", pack: &vpnagentpack.Config{}, values: values, credentials: credentials}
 	if err := applyPack(context.Background(), srv, item, "key-passphrase", "", t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if called != 1 {
 		t.Fatalf("embedded apply called %d times", called)
+	}
+}
+
+// The pack host target dials host:port itself, so the known_hosts entry is
+// written under the form known_hosts uses for that address — and nothing is
+// deployed to a server whose key is not pinned.
+func TestWriteKnownHostsUsesTheDialedAddress(t *testing.T) {
+	hostKey := packTestHostKey(t)
+	for _, test := range []struct {
+		host    string
+		port    uint16
+		pattern string
+	}{
+		{host: "192.0.2.1", port: 22, pattern: "192.0.2.1"},
+		{host: "192.0.2.1", pattern: "192.0.2.1"},
+		{host: "192.0.2.1", port: 2222, pattern: "[192.0.2.1]:2222"},
+		{host: "2001:db8::1", port: 22, pattern: "2001:db8::1"},
+		{host: "2001:db8::1", port: 2222, pattern: "[2001:db8::1]:2222"},
+	} {
+		path := filepath.Join(t.TempDir(), "known_hosts")
+		if err := writeKnownHosts(path, models.SSHConfig{Host: test.host, Port: test.port, HostKey: hostKey}); err != nil {
+			t.Fatalf("%s:%d: %v", test.host, test.port, err)
+		}
+		knownHosts, err := os.ReadFile(path)
+		if err != nil || string(knownHosts) != test.pattern+" "+hostKey+"\n" {
+			t.Errorf("%s:%d: known hosts = %q, %v", test.host, test.port, knownHosts, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %v, %v", path, info, err)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	if err := writeKnownHosts(path, models.SSHConfig{Host: "192.0.2.1", HostKey: "not a key"}); err == nil {
+		t.Fatal("a malformed pin was written")
+	}
+	item := packRelease{values: map[string]any{"artifact": "https://example.test/agent"}}
+	err := applyPack(context.Background(), models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", Key: "/tmp/id"}}, item, "", "", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "not pinned") {
+		t.Fatalf("a server without a pinned host key was deployed to: %v", err)
 	}
 }
 
@@ -236,42 +294,6 @@ func readPackTestJSON(t *testing.T, path string, target any) {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(data, target); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestSyncFirewallUsesDedicatedPack(t *testing.T) {
-	original := embeddedPackApply
-	t.Cleanup(func() { embeddedPackApply = original })
-	t.Setenv("HOME", t.TempDir())
-	embeddedPackApply = func(_ context.Context, options packcmd.ApplyOptions) error {
-		var release map[string]any
-		readPackTestJSON(t, filepath.Join(options.Dir, "release.yaml"), &release)
-		if !strings.Contains(release["pack"].(string), "vpn-firewall") {
-			t.Fatalf("unexpected release: %#v", release)
-		}
-		var values struct {
-			Values map[string]any `json:"values"`
-		}
-		readPackTestJSON(t, filepath.Join(options.Dir, "values.yaml"), &values)
-		if _, ok := values.Values["artifact"]; ok {
-			t.Fatalf("firewall-only pack must not download an artifact: %#v", values)
-		}
-		var env map[string]any
-		readPackTestJSON(t, filepath.Join(options.Dir, "env.yaml"), &env)
-		keys := env["keys"].(map[string]any)
-		placement := keys["vpn-firewall"].(map[string]any)
-		firewall := placement["firewall"].([]any)
-		if len(firewall) != 2 || firewall[0] != "i:awg0" || firewall[1] != "i:awg1" {
-			t.Fatalf("unexpected firewall placement: %#v", placement)
-		}
-		if _, ok := env["mirror_registry"]; ok {
-			t.Fatalf("firewall-only pack must not start an OCI mirror: %#v", env)
-		}
-		return nil
-	}
-	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", User: "root", Key: "/tmp/id"}}
-	if err := SyncFirewall(context.Background(), srv, []string{"awg0", "awg1"}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -298,7 +320,7 @@ func TestApplyPackSelfDeploysLocalAgentBinary(t *testing.T) {
 		}
 		return nil
 	}
-	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", Key: "/tmp/id"}}
+	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", Key: "/tmp/id", HostKey: packTestHostKey(t)}}
 	values, _, err := agentPackValues(srv, "")
 	if err != nil {
 		t.Fatal(err)
@@ -326,7 +348,7 @@ func TestApplyPackUsesPrivateRegistrySettings(t *testing.T) {
 		}
 		return nil
 	}
-	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", Key: "/tmp/id"}}
+	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", Key: "/tmp/id", HostKey: packTestHostKey(t)}}
 	item := packRelease{
 		name: "vpn-agent", step: "agent", binary: "vpn-agent", pack: &vpnagentpack.Config{},
 		values:   map[string]any{"artifact": "oci://registry.example/team/vpn-agent:v1"},

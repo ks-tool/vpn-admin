@@ -45,7 +45,8 @@ coordination. The React frontend is in `frontend/`.
 
 The local `~/.vpn-admin/db` database stores servers, SSH and mTLS material, users and peers, the abstract topology, plugin
 services, provider resources, links, OCI sources and the standalone account. Servers and interfaces migrated from v1 are
-projected into the shared topology with their original UUIDs.
+projected into the shared topology with their original UUIDs. Secrets stay in that database: a server is handed out only as a
+view that reports which SSH credentials and TLS material are stored, never what they are.
 
 ### Agent and providers
 
@@ -53,8 +54,13 @@ projected into the shared topology with their original UUIDs.
 runs providers as child processes, restarts them after failures and exposes resource, link, host-info and metrics APIs. Systemd
 manages only `vpn-agent`; separate provider units are unnecessary.
 
-By default the agent listens on loopback and is reached through an SSH tunnel; direct mTLS is also supported. With
-`discover: true`, the agent obtains resource definitions and JSON schemas through the provider's `GET /v1/manifest` endpoint.
+By default the agent listens on loopback and is reached through an SSH tunnel; direct mTLS is also supported. The agent API has
+no authentication — it is single-user software — so it must stay on loopback or behind mTLS.
+
+A provider connects to the agent as a plugin over a Unix socket and registers its resource definitions and JSON schemas. The
+agent is the only owner of desired state: it stores the resources and raises the generation on every change, including the
+changes a provider makes itself, such as publishing a generated public key. A provider keeps only what belongs to it — keys,
+cores, firewall and link records — and returns the status and, when needed, a new spec.
 
 The agent and providers live in the separate `github.com/ks-tool/vpn-agent` repository, with module path `github.com/ks-tool/vpn-agent/v2`. The root
 module uses a tagged release. Agent binaries are published on GitHub Releases, and agents and providers are also published as multi-architecture OCI artifacts:
@@ -70,7 +76,7 @@ An **agent provider** runs on the managed server and owns protocol-specific reso
 or know its dependencies. It downloads the selected binary and invokes the standard `deploy --config` command with opaque
 options. The provider installs its core and dependencies and writes its own agent registration. Resource APIs use domain
 versions such as `awg.ks-tool.dev/v1` and `xray.ks-tool.dev/v1`. The admin coordinates `prepare`/`commit`/`delete` only for
-links between compatible resource ports.
+links between compatible resource ports. A link may start on a host only a connector that a provider registered there declared.
 
 A **deployment plugin** is called by the admin process and receives the service, server, interface and related connections. It
 implements `apply`, `delete`, `status` and service-user CRUD. External plugins are executables using JSON over stdio, not Go
@@ -92,11 +98,12 @@ in the admin. Providers manage listener firewalls through firewalld, ufw or ipta
 
 ### Metrics
 
-The agent collects system metrics and ICMP latency; the AWG provider collects peer traffic and handshakes. Their APIs are
-separate:
+The agent collects system metrics and ICMP latency. Peer traffic is reported by the provider that owns the interface, in a shape
+common to all providers: each entry names the Peer resource or the Link it belongs to, with counters, last activity and the
+provider's own online judgment. Both are read from the agent:
 
 - `GET /metrics` and `GET /metrics/history` — system;
-- `GET /metrics/{interface}` and `GET /metrics/{interface}/history` — interface and peers.
+- `GET /v2/providers/{provider}/resources/{kind}/{name}/metrics` and `/metrics/history` — one resource, usually an Interface.
 
 Latency is the p95 of successful ICMP probes over a 15-minute sliding window. Map arrows are blue up to 100 ms, yellow between
 100 and 250 ms, and red above 250 ms; arrows remain blue when no measurement is available. Topology metric requests run in
@@ -127,6 +134,22 @@ The Docker-based AWG userspace tunnel test is separate and requires Docker with 
 make -C agent test-e2e
 make -C agent test-provider-e2e # Xray/Hysteria chains and mixed 8-node/13-link chain
 ```
+
+### Security
+
+- Server records returned by the HTTP API and the desktop bindings contain no SSH private key, password or TLS private key.
+- The SSH host key of a server is recorded on its first connection; a server presenting another key is not connected to until the
+  new key is recorded explicitly.
+- A migrated private or preshared key is kept by the admin only until the provider confirms it holds it.
+- The standalone server answers cross-origin requests only from the origins in `VPN_ADMIN_CORS_ORIGINS`; its session cookie is
+  `Secure` over TLS.
+
+## Upgrading
+
+The agent and its providers speak a plugin protocol that changes together. Install the new agent and every provider first, then
+upgrade the admin; a provider built for an older protocol is refused by the agent until it is redeployed. The HTTP API between
+the admin and the agent stays `v2`. See [docs/GUIDE.md](docs/GUIDE.md#upgrading-the-agent-and-providers) for what else changes
+for an existing installation.
 
 ## Migration and backups
 

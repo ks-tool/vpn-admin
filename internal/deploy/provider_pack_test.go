@@ -143,7 +143,7 @@ func TestProviderToPackUsesGenericDeployCommand(t *testing.T) {
 		}
 		return nil
 	}
-	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", User: "root", Key: "/tmp/id"}}
+	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", User: "root", Key: "/tmp/id", HostKey: packTestHostKey(t)}}
 	if err := ProviderToPack(context.Background(), srv, provider, models.Registry{}, "", "", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestProviderToPackSelfDeploysLocalBinary(t *testing.T) {
 		return nil
 	}
 	provider := models.ProviderDeployment{Name: "awg", BinaryPath: path}
-	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", User: "root", Key: "/tmp/id"}}
+	srv := models.Server{SSH: models.SSHConfig{Host: "192.0.2.1", User: "root", Key: "/tmp/id", HostKey: packTestHostKey(t)}}
 	if err := ProviderToPack(context.Background(), srv, provider, models.Registry{}, "", "", nil); err != nil {
 		t.Fatal(err)
 	}

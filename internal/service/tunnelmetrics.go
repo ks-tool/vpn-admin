@@ -17,7 +17,6 @@
 package service
 
 import (
-	"encoding/hex"
 	"sort"
 	"sync"
 	"uuid"
@@ -27,7 +26,7 @@ import (
 
 type tunnelMetricTarget struct {
 	connectionID string
-	peerKey      string
+	linkID       string
 }
 
 type tunnelMetricSource struct {
@@ -53,33 +52,27 @@ func (s *Service) GetTunnelMetrics() ([]models.TunnelMetric, error) {
 		interfaces[iface.ID] = iface
 	}
 	sources := make(map[string]*tunnelMetricSource)
-	add := func(connectionID string, sourceID, targetID uuid.UUID) {
+	// The provider reports a link's peer under the link's ID, so that is all a
+	// metric needs: no key of the other side to decode and match.
+	add := func(connectionID, linkID string, sourceID, targetID uuid.UUID) {
 		source, sourceOK := interfaces[sourceID]
 		target, targetOK := interfaces[targetID]
-		if !sourceOK || !targetOK || !source.Legacy || !target.Legacy || source.ServerID == target.ServerID {
+		if !sourceOK || !targetOK || source.ServerID == target.ServerID {
 			return
 		}
-		targetConfig, err := s.store.Servers().Interfaces(target.ServerID).Get(target.ID)
-		if err != nil {
-			return
-		}
-		key := targetConfig.PrivateKey.PublicKey()
 		sourceKey := source.ServerID.String() + "/" + source.ID.String()
 		group := sources[sourceKey]
 		if group == nil {
 			group = &tunnelMetricSource{serverID: source.ServerID, interfaceID: source.ID}
 			sources[sourceKey] = group
 		}
-		group.targets = append(group.targets, tunnelMetricTarget{connectionID: connectionID, peerKey: hex.EncodeToString(key[:])})
-	}
-	for _, connection := range topology.Connections {
-		add(connection.ID.String(), connection.SourceID, connection.TargetID)
+		group.targets = append(group.targets, tunnelMetricTarget{connectionID: connectionID, linkID: linkID})
 	}
 	for _, link := range links {
 		sourceID, sourceErr := uuid.Parse(link.Source.ResourceID)
 		targetID, targetErr := uuid.Parse(link.Target.ResourceID)
 		if sourceErr == nil && targetErr == nil {
-			add("link:"+link.ID, sourceID, targetID)
+			add("link:"+link.ID, link.ID, sourceID, targetID)
 		}
 	}
 
@@ -93,14 +86,14 @@ func (s *Service) GetTunnelMetrics() ([]models.TunnelMetric, error) {
 		wg.Add(1)
 		go func(source *tunnelMetricSource) {
 			defer wg.Done()
-			snapshot, err := s.GetServerInterfaceMetrics(source.serverID.String(), source.interfaceID.String())
+			report, err := s.GetServerInterfaceMetrics(source.serverID.String(), source.interfaceID.String())
 			for _, target := range source.targets {
 				metric := models.TunnelMetric{ConnectionID: target.connectionID}
 				if err != nil {
 					metric.Error = err.Error()
 				} else {
-					for _, peer := range snapshot.Peers {
-						if peer.PublicKey == target.peerKey {
+					for _, peer := range report.Peers {
+						if peer.Link == target.linkID {
 							metric.LatencyP95Ms = peer.LatencyP95Ms
 							break
 						}

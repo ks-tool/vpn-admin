@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/ks-tool/vpn-admin/models"
+	"uuid"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -53,11 +54,15 @@ func TestUpdateServerSwitchesSSHAuthMethod(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UpdateServer: %v", err)
 		}
-		if updated.SSH.KeyData != "" || updated.SSH.Key != "" {
-			t.Errorf("key not cleared on switch to password: key=%q keyData=%q", updated.SSH.Key, updated.SSH.KeyData)
+		stored := storedServer(t, svc, srv.ID)
+		if stored.SSH.KeyData != "" || stored.SSH.Key != "" {
+			t.Errorf("key not cleared on switch to password: key=%q keyData=%q", stored.SSH.Key, stored.SSH.KeyData)
 		}
-		if updated.SSH.Password != "secret" {
-			t.Errorf("password = %q, want %q", updated.SSH.Password, "secret")
+		if stored.SSH.Password != "secret" {
+			t.Errorf("password = %q, want %q", stored.SSH.Password, "secret")
+		}
+		if updated.SSH.HasKeyData || !updated.SSH.HasPassword {
+			t.Errorf("response reports the wrong credentials: %+v", updated.SSH)
 		}
 	})
 
@@ -76,11 +81,15 @@ func TestUpdateServerSwitchesSSHAuthMethod(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UpdateServer: %v", err)
 		}
-		if updated.SSH.Password != "" {
-			t.Errorf("password not cleared on switch to key: %q", updated.SSH.Password)
+		stored := storedServer(t, svc, srv.ID)
+		if stored.SSH.Password != "" {
+			t.Errorf("password not cleared on switch to key: %q", stored.SSH.Password)
 		}
-		if updated.SSH.KeyData != "KEYBODY" {
-			t.Errorf("keyData = %q, want %q", updated.SSH.KeyData, "KEYBODY")
+		if stored.SSH.KeyData != "KEYBODY" {
+			t.Errorf("keyData = %q, want %q", stored.SSH.KeyData, "KEYBODY")
+		}
+		if !updated.SSH.HasKeyData || updated.SSH.HasPassword {
+			t.Errorf("response reports the wrong credentials: %+v", updated.SSH)
 		}
 	})
 
@@ -101,13 +110,23 @@ func TestUpdateServerSwitchesSSHAuthMethod(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UpdateServer: %v", err)
 		}
-		if updated.SSH.Password != "secret" {
-			t.Errorf("password wiped by unrelated edit: %q", updated.SSH.Password)
+		if stored := storedServer(t, svc, srv.ID); stored.SSH.Password != "secret" {
+			t.Errorf("password wiped by unrelated edit: %q", stored.SSH.Password)
 		}
-		if updated.SSH.Port != 2222 {
-			t.Errorf("port = %d, want 2222", updated.SSH.Port)
+		if updated.SSH.Port != 2222 || !updated.SSH.HasPassword {
+			t.Errorf("response = %+v, want port 2222 and the stored password reported", updated.SSH)
 		}
 	})
+}
+
+// storedServer is the server as storage holds it, secrets included.
+func storedServer(t *testing.T, svc *Service, id uuid.UUID) models.Server {
+	t.Helper()
+	srv, err := svc.store.Servers().Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *srv
 }
 
 func TestUpdateServerCredentialsResetPassphraseWithoutFailingSave(t *testing.T) {
@@ -146,8 +165,11 @@ func TestUpdateServerCredentialsResetPassphraseWithoutFailingSave(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if updated.SSH != test.ssh || stored.SSH != test.ssh {
-				t.Fatalf("credentials were not saved: response=%+v stored=%+v want=%+v", updated.SSH, stored.SSH, test.ssh)
+			if stored.SSH != test.ssh {
+				t.Fatalf("credentials were not saved: stored=%+v want=%+v", stored.SSH, test.ssh)
+			}
+			if updated.SSH.HasKeyData != (len(test.ssh.KeyData) > 0) || updated.SSH.HasPassword != (len(test.ssh.Password) > 0) {
+				t.Fatalf("response reports other credentials than were saved: %+v want=%+v", updated.SSH, test.ssh)
 			}
 		})
 	}

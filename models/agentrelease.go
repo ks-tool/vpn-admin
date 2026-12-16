@@ -24,18 +24,13 @@ package models
 // never persisted.
 type AgentReleaseAsset struct {
 	// Name is the release-relative asset filename, e.g.
-	// "vpn-agent-userspace_linux_amd64".
+	// "vpn-agent_linux_amd64".
 	Name string `json:"name"`
 	// Version is the release tag, e.g. "v2.0.0".
 	Version string `json:"version"`
 	// Arch is the target CPU architecture parsed from the asset name
 	// ("amd64"/"arm64"), or "" if it couldn't be determined.
 	Arch string `json:"arch"`
-	// Userspace is true for the userspace agent binary (vpn-agent-userspace),
-	// false for the kernel one (vpn-agent). It maps straight onto
-	// AgentSource.Userspace so a source created from this asset skips (or keeps)
-	// the AmneziaWG kernel-module pre-check on deploy correctly.
-	Userspace bool `json:"userspace"`
 	// URL is the asset's direct download URL (GitHub's browser_download_url).
 	URL string `json:"url"`
 	// Size is the asset size in bytes.

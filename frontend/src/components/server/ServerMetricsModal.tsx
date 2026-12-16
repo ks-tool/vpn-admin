@@ -32,11 +32,18 @@ import {Modal} from '@/components/common/Modal';
 import {AgentDeployment} from '@/components/server/AgentDeployment';
 import {ResourceManager} from '@/components/resources/ResourceManager';
 import ServerDetail from '@/pages/ServerDetail';
-import {getServerInterfaceMetricsHistory, getServerMetricsHistory} from '@/services/servers';
+import {getServerInterfaceMetrics, getServerInterfaceMetricsHistory, getServerMetricsHistory} from '@/services/servers';
 import {useAppStore} from '@/store';
 import {byName, cn, formatBytes} from '@/lib/utils';
-import {b64ToHex, isPeerConnected} from '@/lib/peers';
-import type {PeerHistoryPoint, SystemHistory, SystemHistoryPoint} from '@/types';
+import type {PeerMetricsPoint, ResourceMetricsHistory, SystemHistory, SystemHistoryPoint} from '@/types';
+
+type ServerHistory = SystemHistory & {interfaces: ResourceMetricsHistory[]};
+
+// An entry of a resource's metrics belongs to a Peer resource or to the Link
+// that created it, as the provider reports it. The key is what tells the
+// entries of one report apart.
+type MetricsEntry = {peer?: string; link?: string; name?: string; key?: string};
+const entryKey = (entry: MetricsEntry) => entry.link || entry.peer || entry.key || entry.name || '';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
 
@@ -107,7 +114,7 @@ const baseOptions: ChartOptions<'line'> = {
 // since the raw counters only ever climb. The first sample has no predecessor
 // to diff against, so the series starts one point in; a counter that went
 // backwards (interface recreated) is clamped to 0.
-function activitySeries(points: PeerHistoryPoint[]): number[] {
+function activitySeries(points: PeerMetricsPoint[]): number[] {
     const out: number[] = [];
     for (let i = 1; i < points.length; i++) {
         const delta = (points[i].rx + points[i].tx) - (points[i - 1].rx + points[i - 1].tx);
@@ -231,25 +238,34 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
     const {t} = useTranslation();
     const users = useAppStore((s) => s.users);
     const servers = useAppStore((s) => s.servers);
-    const interfacesById = useAppStore((s) => s.interfaces);
-    const [history, setHistory] = useState<SystemHistory | null>(null);
+    const resources = useAppStore((s) => s.resources);
+    const [history, setHistory] = useState<ServerHistory | null>(null);
+    const [presence, setPresence] = useState<Map<string, boolean>>(new Map());
     const [loading, setLoading] = useState(true);
     const [manageTab, setManageTab] = useState<ManageTab>('interfaces');
     const [tab, setTab] = useState<MetricsTab>('system');
     const [range, setRange] = useState<RangeKey>('all');
     const [deploymentBusy, setDeploymentBusy] = useState(false);
-    const server = servers.find(server => server.id === serverId);
+    const server = servers.find(item => item.id === serverId);
     const handleChanged = useCallback(() => { void onChanged?.(); }, [onChanged]);
 
     useEffect(() => {
         if (manageTab !== 'metrics') return;
         let cancelled = false;
-        const interfaceIds = server?.interfaces ?? [];
+        const interfaceIds = resources.filter(resource => resource.serverId === serverId && resource.kind === 'Interface').map(resource => resource.id);
         void Promise.all([
             getServerMetricsHistory(serverId),
             Promise.all(interfaceIds.map(id => getServerInterfaceMetricsHistory(serverId, id))),
-        ]).then(([system, interfaceHistories]) => {
+            Promise.all(interfaceIds.map(id => getServerInterfaceMetrics(serverId, id))),
+        ]).then(([system, interfaceHistories, snapshots]) => {
             if (cancelled) return;
+            // Whether a peer is online is its provider's call, and only the
+            // provider's current report states it.
+            const online = new Map<string, boolean>();
+            for (const snapshot of snapshots) {
+                for (const peer of snapshot?.peers ?? []) online.set(entryKey(peer), peer.online);
+            }
+            setPresence(online);
             setHistory(system ? {
                 ...system,
                 interfaces: interfaceHistories.filter(history => history !== null),
@@ -259,7 +275,7 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
         return () => {
             cancelled = true;
         };
-    }, [serverId, manageTab, server]);
+    }, [serverId, manageTab, resources]);
 
     // Restrict every series (system points + each peer's points) to the
     // selected window. The cutoff is relative to the newest retained sample —
@@ -293,49 +309,18 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
 
     const points = filtered?.points ?? null;
 
-    // Resolve a peer's public key to "<user>/<peer>" using the admin's own
-    // user→peer records (the agent only knows public keys). Unknown keys —
-    // e.g. a peer added directly on the box — fall back to a short key.
+    // An entry is shown under the name of the Peer resource it belongs to.
     const peerLabels = useMemo(() => {
-        const m = new Map<string, string>();
-        for (const u of users) {
-            for (const p of u.peers ?? []) {
-                const hex = b64ToHex(p.pk);
-                if (hex) m.set(hex, `${u.name}/${p.name}`);
-            }
+        const labels = new Map<string, string>();
+        const userNames = new Map(users.map(user => [user.id, user.name]));
+        for (const resource of resources) {
+            if (resource.kind !== 'Peer') continue;
+            const userName = userNames.get(String(resource.spec.userRef ?? ''));
+            const peerName = typeof resource.spec.name === 'string' ? resource.spec.name : resource.name;
+            labels.set(resource.id, userName ? `${userName}/${peerName}` : peerName);
         }
-        return m;
-    }, [users]);
-
-    // For each of THIS server's tunnel-member interfaces (by name), the tunnel's
-    // two member servers as "<entry-server>/<exit-server>". An unnamed peer on
-    // such an interface is the tunnel's gateway peer (the other member — not a
-    // user peer), so it's labelled with the tunnel it belongs to rather than a
-    // bare short key. Entry (has a listen port) is put first for a stable order.
-    const tunnelLabelByIface = useMemo(() => {
-        const byTunnel = new Map<string, {name: string; entry: boolean}[]>();
-        for (const s of servers) {
-            for (const id of s.interfaces ?? []) {
-                const iface = interfacesById.get(id);
-                if (!iface?.tunnel) continue;
-                const arr = byTunnel.get(iface.tunnel) ?? [];
-                arr.push({name: s.name, entry: !!iface.listen});
-                byTunnel.set(iface.tunnel, arr);
-            }
-        }
-        const map = new Map<string, string>();
-        const server = servers.find((s) => s.id === serverId);
-        for (const id of server?.interfaces ?? []) {
-            const iface = interfacesById.get(id);
-            if (!iface?.tunnel) continue;
-            const members = (byTunnel.get(iface.tunnel) ?? [])
-                .slice()
-                .sort((a, b) => (a.entry === b.entry ? 0 : a.entry ? -1 : 1))
-                .map((m) => m.name);
-            map.set(iface.iface, members.join('/'));
-        }
-        return map;
-    }, [servers, interfacesById, serverId]);
+        return labels;
+    }, [resources, users]);
 
     const peerRows = useMemo(() => {
         const rows = (filtered?.interfaces ?? []).flatMap((iface) =>
@@ -345,40 +330,24 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
                 // timestamp is that sample's — i.e. points shifted by one, which
                 // keeps this array the same length as `activity`.
                 const times = peer.points.slice(1).map((p) => tsMs(p.timestamp));
-                const known = peerLabels.get(peer.publicKey);
-                const tunnel = tunnelLabelByIface.get(iface.interface);
-                // A gateway peer of a tunnel: not a user peer, but sitting on a
-                // tunnel-member interface. Pinned to the top of the list below.
-                const isTunnel = !known && !!tunnel;
-                const label = known
-                    ?? (tunnel
-                        ? `${t('servers.metricsTunnelPeer')} ${tunnel}`
-                        : shortKey(peer.publicKey));
-                // "Online now" is judged from the peer's most recent retained
-                // sample: its lastHandshake against that sample's own timestamp
-                // (the agent's clock), so host clock skew cancels.
-                const last = peer.points[peer.points.length - 1];
-                const online = last
-                    ? isPeerConnected(last.lastHandshake, new Date(last.timestamp as unknown as string).getTime())
-                    : false;
+                const key = entryKey(peer);
+                // What the provider calls the entry — a link has no Peer resource.
+                const label = peerLabels.get(peer.peer ?? '') ?? peer.name ?? shortKey(key);
                 return {
-                    publicKey: peer.publicKey,
+                    key,
                     label,
-                    online,
-                    isTunnel,
+                    // The provider's judgment of right now; an entry its current
+                    // report no longer lists counts as offline.
+                    online: presence.get(key) ?? false,
                     activity,
                     times,
                     total: activity.reduce((sum, v) => sum + v, 0),
                 };
             }),
         );
-        // Tunnel gateway peers always pinned to the top; everyone else A→Z by
-        // label (case/locale-aware, so Cyrillic user names sort naturally).
         const byLabel = byName<(typeof rows)[number]>((r) => r.label);
-        return rows.sort((a, b) =>
-            a.isTunnel !== b.isTunnel ? (a.isTunnel ? -1 : 1) : byLabel(a, b),
-        );
-    }, [filtered, peerLabels, tunnelLabelByIface, t]);
+        return rows.sort(byLabel);
+    }, [filtered, peerLabels, presence]);
 
     const labels = points?.map(timeLabel) ?? [];
 
@@ -576,7 +545,7 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
                             </thead>
                             <tbody>
                                 {peerRows.map((row) => (
-                                    <tr key={row.publicKey} className="border-b border-white/5 last:border-0">
+                                    <tr key={row.key} className="border-b border-white/5 last:border-0">
                                         <td className="whitespace-nowrap py-2 pr-3 align-middle">
                                             <span className="flex items-center gap-2">
                                                 <span
@@ -587,7 +556,7 @@ export function ServerMetricsModal({serverId, serverName, onChanged, onClose}: P
                                                     title={t(row.online ? 'servers.peerOnline' : 'servers.peerOffline')}
                                                     aria-label={t(row.online ? 'servers.peerOnline' : 'servers.peerOffline')}
                                                 />
-                                                <span className="font-mono text-xs dark:text-zinc-300" title={row.publicKey}>
+                                                <span className="font-mono text-xs dark:text-zinc-300" title={row.key}>
                                                     {row.label}
                                                 </span>
                                             </span>

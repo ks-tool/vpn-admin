@@ -51,11 +51,12 @@ export type AuthType = 'key' | 'password';
 /**
  * Derives which SSH auth method a server uses, so the edit form opens on the
  * right tab instead of always defaulting to 'key'. Key material (a stored path
- * or uploaded key) wins; otherwise a stored password means password auth.
+ * or uploaded key) wins; otherwise a stored password means password auth. The
+ * server record only says which credentials are stored, never what they are.
  */
 export function authTypeForServer(server: Server): AuthType {
-    if (server.ssh?.key || server.ssh?.keyData) return 'key';
-    if (server.ssh?.password) return 'password';
+    if (server.ssh?.key || server.ssh?.hasKeyData) return 'key';
+    if (server.ssh?.hasPassword) return 'password';
     return 'key';
 }
 
@@ -118,16 +119,15 @@ export function serverToFormData(server: Server): ServerFormData {
             port: server.ssh.port ?? 22,
             user: server.ssh.user ?? 'root',
             key: server.ssh.key ?? '',
-            // Never pre-filled, like password — avoids re-sending a
-            // multi-KB key on every unrelated save and avoids displaying
-            // secret material. Presence is shown separately (see
-            // ServerFormFields' hasStoredKey prop) without exposing content.
+            // Never pre-filled, like password: the server record does not
+            // carry them. Presence is shown separately (see ServerFormFields'
+            // hasStoredKey prop).
             keyData: '',
             password: '',
         },
         agent: {
             addr: server.agent?.addr || '127.0.0.1:8080',
-            tlsEnabled: Boolean(server.agent?.tls),
+            tlsEnabled: Boolean(server.agent?.tlsConfigured),
         },
     };
 }
@@ -138,7 +138,7 @@ export function serverToFormData(server: Server): ServerFormData {
  * @param formData  — текущее состояние формы
  * @param authType  — тип аутентификации; передаётся только при создании,
  *                    при обновлении можно опустить (будет использован `key` если заполнен)
- * @param existing  — исходный сервер при обновлении (сохраняет TLS-сертификаты и прочие поля)
+ * @param existing  — исходный сервер при обновлении
  */
 export function formDataToServerInput(
     formData: ServerFormData,
@@ -168,18 +168,13 @@ export function formDataToServerInput(
             user: formData.ssh.user || undefined,
             ...sshAuth,
         },
+        // The TLS material never leaves the admin (the record only says
+        // whether it exists), so the form only says whether to keep it; the
+        // certificates themselves are issued after saving.
         agent: {
             addr: formData.agent.addr || existing?.agent?.addr || '',
-            ...(formData.agent.tlsEnabled
-                ? {
-                    tls: existing?.agent?.tls ?? {
-                        ca: {cert: '', pk: ''},
-                        server: {cert: '', pk: ''},
-                        client: {cert: '', pk: ''},
-                    },
-                }
-                : {}),
         },
+        agentTls: formData.agent.tlsEnabled,
     };
 }
 

@@ -21,12 +21,13 @@ import {toast} from 'sonner';
 import {ConfirmModal} from '@/components/common/ConfirmModal';
 import {buttons} from '@/components/common/controls';
 import {ArtifactDeploymentModal} from '@/components/server/ArtifactDeploymentModal';
+import {HostKeyNotice} from '@/components/server/HostKeyNotice';
 import {SSHPassphraseModal} from '@/components/server/SSHPassphraseModal';
 import {SudoPasswordModal} from '@/components/server/SudoPasswordModal';
 import {deployAgentPack, deployProvider, getDeployStatus, removeProvider, unlockServerSudo} from '@/services/deployment';
 import {getProviderManifest} from '@/services/resources';
 import {getServerHostInfo, unlockServerSSH} from '@/services/servers';
-import {SSHPassphraseRequiredError, SudoPasswordRequiredError} from '@/services/sshErrors';
+import {isHostKeyMismatch, SSHPassphraseRequiredError, SudoPasswordRequiredError} from '@/services/sshErrors';
 import {cn} from '@/lib/utils';
 import type {AgentDeployment as AgentDeploymentRequest, HostInfo, ProviderDeployment, ProviderManifest, Registry, Server} from '@/types';
 
@@ -78,11 +79,12 @@ export function AgentDeployment({server, onChanged, onBusyChange}: {
 
     useEffect(() => {
         const timeout = window.setTimeout(() => {
-            void loadManifest();
+            if (server.agent.installed) void loadManifest();
+            else setManifest(null);
             void loadHostInfo();
         }, 0);
         return () => window.clearTimeout(timeout);
-    }, [loadHostInfo, loadManifest]);
+    }, [loadHostInfo, loadManifest, server.agent.installed]);
 
     useEffect(() => {
         onBusyChange(busy);
@@ -216,7 +218,13 @@ export function AgentDeployment({server, onChanged, onBusyChange}: {
             </div>
 
             {busy && step && <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><RefreshCw size={12} className="animate-spin" />{stepText}</div>}
-            {deployError && !busy && <p className="mt-3 whitespace-pre-wrap break-words rounded-lg bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">{deployError}</p>}
+            {deployError && !busy && (isHostKeyMismatch(deployError) ? (
+                <div className="mt-3">
+                    <HostKeyNotice serverId={server.id} mismatch={deployError} fingerprint={server.ssh.hostKeyFingerprint} onChanged={onChanged}/>
+                </div>
+            ) : (
+                <p className="mt-3 whitespace-pre-wrap break-words rounded-lg bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">{deployError}</p>
+            ))}
 
             {addingAgent && (
                 <ArtifactDeploymentModal kind="agent" server={server} busy={busy} onClose={() => setAddingAgent(false)} onDeploy={deployment => {

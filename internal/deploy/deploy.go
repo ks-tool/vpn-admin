@@ -17,15 +17,14 @@
 // Package deploy installs the vpn-agent onto a managed server over SSH. It
 // supports two methods, chosen by the models.AgentSource being deployed:
 //
-//   - systemd (binary): the agent runs as a systemd unit on the host, driving
-//     the AmneziaWG kernel module — see systemd.go. Used for a URL/Path source.
+//   - systemd (binary): the agent runs as a systemd unit on the host — see
+//     systemd.go. Used for a URL/Path source.
 //   - docker (image): the agent runs as a Docker container from the source's
-//     image (the userspace amneziawg-go build) — see docker.go. Used when the
-//     source is an Image.
+//     image — see docker.go. Used when the source is an Image.
 //
-// ToAgent connects and dispatches to the right method; each runs its own
-// pre-deploy check (kernel module for systemd, `docker info` for docker) so a
-// missing prerequisite fails fast with an actionable message.
+// ToAgent connects and dispatches to the right method. The docker path checks
+// that Docker is up first, so a missing prerequisite fails fast with an
+// actionable message.
 package deploy
 
 import (
@@ -44,10 +43,10 @@ import (
 // the mTLS material written into it (method-specific paths live in systemd.go /
 // docker.go).
 const (
-	remoteConfigDir      = "/etc/vpn-agent"
-	remoteCACertPath     = "/etc/vpn-agent/ca.pem"
-	remoteServerCertPath = "/etc/vpn-agent/server.pem"
-	remoteServerKeyPath  = "/etc/vpn-agent/server-key.pem"
+	remoteConfigDir      = "/var/lib/vpn-agent"
+	remoteCACertPath     = "/var/lib/vpn-agent/ca.pem"
+	remoteServerCertPath = "/var/lib/vpn-agent/server.pem"
+	remoteServerKeyPath  = "/var/lib/vpn-agent/server-key.pem"
 )
 
 // stepFunc reports (and logs) the current deploy step; failFunc logs and
@@ -97,7 +96,7 @@ func ToAgent(ctx context.Context, srv models.Server, src models.AgentSource, udp
 	}
 	defer func() { _ = client.Close() }()
 
-	// A non-root SSH user can't write /usr/local/bin, /etc/systemd, /etc/vpn-agent
+	// A non-root SSH user can't write /usr/local/bin, /etc/systemd, /var/lib/vpn-agent
 	// or drive systemctl/docker directly — escalate every privileged remote
 	// command with sudo. resolveSudo probes the host and, if sudo needs a
 	// password we don't have, returns *SudoPasswordRequiredError for the frontend

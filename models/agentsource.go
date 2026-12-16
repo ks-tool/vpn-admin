@@ -42,17 +42,10 @@ type AgentSource struct {
 	// internet access to URL, at the cost of vpn-admin's own bandwidth.
 	CacheLocally bool `json:"cacheLocally,omitempty"`
 	// Image, when set instead of URL/Path, is a Docker image reference (e.g.
-	// ghcr.io/ks-tool/vpn-agent-userspace:latest). Deploying such a source runs
-	// the agent as a Docker container on the server (see deploy.ToAgent's docker
-	// path) rather than as a systemd unit — for hosts using the userspace
-	// amneziawg-go image. Exactly one of URL, Path or Image is set; CacheLocally
-	// is meaningless here (Docker pulls the image itself) and is always false.
+	// ghcr.io/ks-tool/vpn-agent:latest). Deploying such a source runs the agent
+	// as a Docker container on the server (see deploy.ToAgent's docker path)
+	// rather than as a systemd unit. Exactly one of URL, Path or Image is set;
+	// CacheLocally is meaningless here (Docker pulls the image itself) and is
+	// always false.
 	Image string `json:"image,omitempty"`
-	// Userspace marks a URL/Path source as the *userspace* agent binary
-	// (vpn-agent-userspace), which runs over systemd with no kernel module. The
-	// systemd deploy then skips its AmneziaWG-kernel-module pre-check (which
-	// otherwise fails fast, as it must for the kernel agent — see
-	// deploy.deploySystemd). Meaningless for an Image source (a Docker image is
-	// inherently the userspace agent) — always false there.
-	Userspace bool `json:"userspace,omitempty"`
 }

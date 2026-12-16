@@ -20,13 +20,17 @@ import {getCurrentApiMode} from './apiMode';
 import {bindingsClient} from './bindingsClient';
 import {throwIfPassphraseRequired} from './sshErrors';
 import {reportError} from './errorReporting';
-import type {Agent, HostInfo, ImportPreview, Interface, InterfaceHistory, Server, ServerInfo, SSHConfig, SystemHistory, UnmanagedInterface} from '@/types';
+import type {HostInfo, ResourceMetrics, ResourceMetricsHistory, Server, ServerInfo, SSHConfig, SystemHistory} from '@/types';
 
+// What is sent to create or edit a server. It is the only direction secrets
+// travel: a server comes back without them (ServerView).
 export interface ServerInput {
     name: string;
     info?: ServerInfo;
     ssh: SSHConfig;
-    agent: Agent;
+    agent: {addr: string};
+    /** Omitted keeps the agent's TLS material as stored; false drops it, so the agent is reached through the SSH tunnel only. */
+    agentTls?: boolean;
 }
 
 /**
@@ -147,6 +151,34 @@ export async function generateAgentTLS(serverId: string): Promise<Server | null>
 }
 
 /**
+ * Drops the server's pinned SSH host key and pins the key it presents now.
+ * The way past a host key mismatch, to be called only once the new key's
+ * fingerprint has been checked by hand. Returns null if the server cannot be
+ * connected to.
+ */
+export async function trustServerHostKey(serverId: string): Promise<Server | null> {
+    const client = getClient();
+
+    if (client) {
+        const {data, error} = await client.trustServerHostKey(serverId);
+        if (error) {
+            throwIfPassphraseRequired(error);
+            console.error(`Failed to trust the host key of ${serverId} (bindings):`, error);
+            return null;
+        }
+        return data as unknown as Server;
+    }
+
+    const {data, error} = await post<Server, undefined>(`/servers/${serverId}/ssh/host-key`, undefined);
+    if (error) {
+        throwIfPassphraseRequired(error);
+        console.error(`Failed to trust the host key of ${serverId}:`, error);
+        return null;
+    }
+    return data;
+}
+
+/**
  * Caches passphrase as the SSH key's passphrase for serverId for the
  * remainder of the current session (never persisted) and immediately
  * retries connecting. When applyToAll is true, the passphrase also becomes
@@ -178,76 +210,6 @@ export async function unlockServerSSH(
 }
 
 /**
- * Live WireGuard/AmneziaWG interfaces on the server that its agent doesn't
- * manage — brought up by wg-quick/awg-quick before the agent was installed.
- * Best-effort like getServerMetrics: null when the agent is unreachable (or
- * predates the endpoint), which callers treat as "unknown", no toast.
- */
-export async function listUnmanagedInterfaces(serverId: string): Promise<UnmanagedInterface[] | null> {
-    const client = getClient();
-
-    if (client) {
-        const {data, error} = await client.listUnmanagedInterfaces(serverId);
-        if (error) {
-            console.error(`Failed to list unmanaged interfaces for server ${serverId} (bindings):`, error);
-            return null;
-        }
-        return data as unknown as UnmanagedInterface[];
-    }
-
-    const {data, error} = await get<UnmanagedInterface[]>(`/servers/${serverId}/unmanaged`);
-    if (error) {
-        console.error(`Failed to list unmanaged interfaces for server ${serverId}:`, error);
-        return null;
-    }
-    return data;
-}
-
-export interface ImportRequest {
-    interface: string;
-    peerMap: string;
-}
-
-/**
- * Dry-run of importing a wg-quick/awg-quick interface from the server (the
- * agent reads its conf from disk): what would be created, the translated
- * hooks, warnings. Writes nothing. Throws the backend's message (a validation
- * problem in the conf or peer map) so the modal can show the specific reason.
- */
-export async function previewInterfaceImport(serverId: string, iface: string, peerMap: string): Promise<ImportPreview> {
-    const client = getClient();
-
-    if (client) {
-        const {data, error} = await client.previewImport(serverId, iface, peerMap);
-        if (error) throw new Error(String(error));
-        return data as unknown as ImportPreview;
-    }
-
-    const {data, error} = await post<ImportPreview, ImportRequest>(`/servers/${serverId}/import/preview`, {interface: iface, peerMap});
-    if (error) throw new Error(String(error));
-    return data;
-}
-
-/**
- * Imports a wg-quick/awg-quick interface from the server into the database
- * (interface + users + peers in one transaction) and pushes it to the agent.
- * Throws the backend's message on failure, like previewInterfaceImport.
- */
-export async function importInterfaceFromServer(serverId: string, iface: string, peerMap: string): Promise<Interface> {
-    const client = getClient();
-
-    if (client) {
-        const {data, error} = await client.importInterfaceFromServer(serverId, iface, peerMap);
-        if (error) throw new Error(String(error));
-        return data as unknown as Interface;
-    }
-
-    const {data, error} = await post<Interface, ImportRequest>(`/servers/${serverId}/import`, {interface: iface, peerMap});
-    if (error) throw new Error(String(error));
-    return data;
-}
-
-/**
  * Fetch every host-level sample still retained in a server's agent's
  * in-memory ring buffer (up to 48h, oldest first) for charting. Returns null
  * if the agent is unreachable.
@@ -272,7 +234,12 @@ export async function getServerMetricsHistory(serverId: string): Promise<SystemH
     return data;
 }
 
-export async function getServerInterfaceMetricsHistory(serverId: string, interfaceId: string): Promise<InterfaceHistory | null> {
+/**
+ * Fetch an interface's retained per-peer samples (up to 48h, oldest first) for
+ * charting. Returns null if the agent is unreachable or its provider keeps no
+ * metrics.
+ */
+export async function getServerInterfaceMetricsHistory(serverId: string, interfaceId: string): Promise<ResourceMetricsHistory | null> {
     const client = getClient();
     if (client) {
         const {data, error} = await client.getServerInterfaceMetricsHistory(serverId, interfaceId);
@@ -280,11 +247,34 @@ export async function getServerInterfaceMetricsHistory(serverId: string, interfa
             console.error(`Failed to fetch interface metrics history for ${serverId}/${interfaceId} (bindings):`, error);
             return null;
         }
-        return data as unknown as InterfaceHistory;
+        return data as unknown as ResourceMetricsHistory;
     }
-    const {data, error} = await get<InterfaceHistory>(`/servers/${serverId}/interfaces/${interfaceId}/metrics/history`);
+    const {data, error} = await get<ResourceMetricsHistory>(`/servers/${serverId}/interfaces/${interfaceId}/metrics/history`);
     if (error) {
         console.error(`Failed to fetch interface metrics history for ${serverId}/${interfaceId}:`, error);
+        return null;
+    }
+    return data;
+}
+
+/**
+ * Fetch an interface's current metrics: every peer with its traffic counters,
+ * last activity and whether its provider counts it as online right now.
+ * Returns null if the agent is unreachable or its provider keeps no metrics.
+ */
+export async function getServerInterfaceMetrics(serverId: string, interfaceId: string): Promise<ResourceMetrics | null> {
+    const client = getClient();
+    if (client) {
+        const {data, error} = await client.getServerInterfaceMetrics(serverId, interfaceId);
+        if (error) {
+            console.error(`Failed to fetch interface metrics for ${serverId}/${interfaceId} (bindings):`, error);
+            return null;
+        }
+        return data as unknown as ResourceMetrics;
+    }
+    const {data, error} = await get<ResourceMetrics>(`/servers/${serverId}/interfaces/${interfaceId}/metrics`);
+    if (error) {
+        console.error(`Failed to fetch interface metrics for ${serverId}/${interfaceId}:`, error);
         return null;
     }
     return data;
